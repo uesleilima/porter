@@ -7,8 +7,27 @@ Approved emails are forwarded with the raw message attached as `original.eml` so
 ## Architecture & Motivation
 
 - **Account isolation:** Instead of granting an AI assistant OAuth access to your main account (`main@gmail.com`), a dedicated mailbox (`assistant@gmail.com`) receives only approved messages. Global forwarding on the main account stays **disabled**.
-- **Send-as alias & thread preservation:** On `assistant@gmail.com`, `main@gmail.com` is configured under **Send mail as** with **Treat as an alias** checked, an empty Reply-To, and set as the default reply address. Because approved inbound emails carry `original.eml`, the assistant's Gmail API tool can extract the original `From` and `Message-ID`, set `In-Reply-To` / `References` and `From: Your Name <main@gmail.com>`, and `Bcc: main@gmail.com` to mirror sent replies back to the main inbox (loop prevention skips own addresses automatically).
+- **Send-as alias & thread preservation:** On `assistant@gmail.com`, `main@gmail.com` is configured under **Send mail as** with **Treat as an alias** checked, an empty Reply-To, and set as the default reply address. Each forward copies `In-Reply-To` and `References` from the original message, is filed in that same thread, and attaches `original.eml`. The assistant replies to that forwarded message, with `From: Your Name <main@gmail.com>` and `Bcc: main@gmail.com`, so the reply joins the original conversation on the main account. Loop prevention skips own addresses. The prompt to paste into the assistant is below.
 - **Why Apps Script instead of native Gmail filters:** Gmail's filter parser wraps negative search queries in `(-...)` and fails to reliably exclude security alerts, OTPs, and reset links across English, Portuguese, and Dutch while keeping normal `noreply@` receipts and travel emails.
+
+## Assistant prompt
+
+Paste this into the assistant that reads the dedicated mailbox. Replace both addresses with yours.
+
+```
+This inbox is assistant@gmail.com. It is a dedicated assistant mailbox, not my main inbox. A script on main@gmail.com forwards approved mail here and holds back security alerts, one-time codes, password resets, and sign-in links. Mail in this inbox arrived as a forward from that account. It was not written to this address.
+
+Each forward is sent by the main account, so the visible sender is always me <main@gmail.com>. That address forwarded the mail. It is not the person who wrote it. The message body is a copy of the original. The attached original.eml is the raw message, and its From, To, Cc, subject, and Message-ID are the ones that matter.
+
+Reply to that forwarded message. Do not compose a new email. A new email breaks the thread in the main inbox.
+
+- To: the From address in original.eml. Include the original Cc recipients when the message was sent to more than one person.
+- From: me <main@gmail.com>
+- Bcc: main@gmail.com
+- Leave the subject the reply tool sets.
+
+If that reply then appears in this inbox, archive it and do not answer it. main@gmail.com is a send-as alias on this account, so Gmail also files the Bcc copy here. The script on the main account will not forward it again.
+```
 
 ## Project Files
 
