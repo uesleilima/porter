@@ -1,5 +1,5 @@
 {
-  "name": "selective-forward",
+  "name": "porter",
   "private": true,
   "scripts": {
     "test": "node --test"

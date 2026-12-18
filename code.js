@@ -1,5 +1,5 @@
 /**
- * Selective email forwarding for the assistant. Runs on the MAIN account.
+ * Porter forwards approved email to the assistant mailbox. Runs on the MAIN account.
  *   configure(dest, own?, onlyFrom?) -> saves email settings in Script Properties
  *   test()                           -> logs what would be forwarded or blocked (sends nothing)
  *   install()                        -> starts forwarding new emails every 5 minutes

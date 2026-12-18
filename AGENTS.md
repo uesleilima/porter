@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Selective Gmail forwarding for a dedicated assistant mailbox. `code.js` runs on the main account via a 5-minute trigger. It forwards approved mail with the raw message attached as `original.eml` and blocks security alerts, OTPs, password resets, and auth links in English, Portuguese, and Dutch.
+Porter forwards approved Gmail to a dedicated assistant mailbox. `code.js` runs on the main account via a 5-minute trigger. It forwards approved mail with the raw message attached as `original.eml` and blocks security alerts, OTPs, password resets, and auth links in English, Portuguese, and Dutch.
 
 ## Layout
 

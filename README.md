@@ -1,6 +1,6 @@
-# Selective Email Forwarding (Apps Script)
+# Porter
 
-Google Apps Script project that selectively forwards incoming emails from your main Gmail account to a dedicated assistant mailbox while blocking security alerts, OTPs, password resets, OAuth notices, and auth links.
+Porter is a Google Apps Script project that forwards incoming email from your main Gmail account to a dedicated assistant mailbox, and holds back security alerts, OTPs, password resets, OAuth notices, and auth links.
 
 Approved emails are forwarded with the raw message attached as `original.eml` so `From`, `Message-ID`, and attachments are preserved. Blocked threads are labeled `agent/blocked` when running via the trigger.
 
@@ -121,9 +121,9 @@ clasp login --creds client_secret_XXXX.json --use-project-scopes --include-clasp
 `clasp create` writes `.clasp.json` and then pulls the new script into the current directory, which replaces a local `appsscript.json`. Create it in an empty directory, then bring only `.clasp.json` back.
 
 ```sh
-mkdir -p /tmp/selective-forward-bootstrap
-cd /tmp/selective-forward-bootstrap
-clasp create --title "selective-forward" --type standalone
+mkdir -p /tmp/porter-bootstrap
+cd /tmp/porter-bootstrap
+clasp create --title "Porter" --type standalone
 ```
 
 Copy that `.clasp.json` into this repo and set `projectId` to `PROJECT_ID` from step 2. `rootDir` stays `""`.
