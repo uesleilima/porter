@@ -8,6 +8,27 @@ Porter is a Google Apps Script project that forwards incoming email from your ma
 
 Approved emails are forwarded with the raw message attached as `original.eml` so `From`, `Message-ID`, and attachments are preserved. Blocked threads are labeled `agent/blocked` when running via the trigger.
 
+## Flow
+
+Porter runs on the main account. The assistant never opens that inbox. Approved mail is copied to the assistant mailbox, and the reply comes back as the main address.
+
+```mermaid
+flowchart TD
+  arrive["A message arrives at main@gmail.com"] --> run["Porter runs on that account every 5 minutes"]
+  run --> own{"Sent from one of your own addresses?"}
+  own -->|Yes| skip["Skip it"]
+  own -->|No| held{"Security alert, one-time code, password reset, or auth link?"}
+  held -->|Yes| block["Label the thread agent/blocked and leave it in the main inbox"]
+  held -->|No| fwd["Forward it to assistant@gmail.com with original.eml attached"]
+  fwd --> read["The assistant reads only the assistant mailbox"]
+  read --> reply["It replies to that forwarded message"]
+  reply --> headers["To the original sender, From main@gmail.com, Bcc main@gmail.com"]
+  headers --> back["The reply joins the original thread on main@gmail.com"]
+  headers --> copy["Gmail also files the Bcc copy in the assistant inbox"]
+  copy --> archive["Archive that copy and do not answer it"]
+  archive -.->|"The next run treats it as your own mail"| skip
+```
+
 ## What you need
 
 A Google account. That is the whole requirement.
