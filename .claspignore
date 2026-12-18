@@ -1,0 +1,10 @@
+# Ignore everything, then keep the Apps Script sources.
+**/**
+!appsscript.json
+!**/*.gs
+!**/*.js
+!**/*.html
+
+.git/**
+node_modules/**
+test/**

@@ -14,7 +14,10 @@ Approved emails are forwarded with the raw message attached as `original.eml` so
 
 - `code.js` — Classifier rules (`classify`, `verdict`), Script Properties config (`configure`, `getConfig`), dry-run tester (`test`), trigger installer (`install`), and forwarding loop (`run`)
 - `appsscript.json` — Apps Script manifest (`V8` runtime, `Europe/Brussels` timezone, `executionApi`, `oauthScopes`)
-- `.clasp.json` — Local `clasp` project & GCP binding (`scriptId` and `projectId`, specific to your own script instance)
+- `test/classify.test.js` — Node tests for `classify()`. They do not send mail
+- `.clasp.json.example` — Shape of the local clasp binding. Copy it to `.clasp.json` and fill in your own `scriptId` and `projectId`
+- `.claspignore` — Keeps tests and tooling out of `clasp push`
+- `LICENSE` — Apache License 2.0
 
 ## Configuration (Script Properties)
 
@@ -49,12 +52,11 @@ For a new user setting this up on their own Google account:
    ```sh
    clasp login --creds /path/to/client_secret.json --use-project-scopes --include-clasp-scopes
    ```
-3. Push files, configure your destination email, test, and install the 5-minute trigger:
+3. Copy `.clasp.json.example` to `.clasp.json`, set your `scriptId` and `projectId`, then push, configure, and install the trigger:
    ```sh
-   # Check tracked vs untracked files
-   clasp status
+   npm test
 
-   # Pull remote changes / push local changes
+   clasp status
    clasp pull
    clasp push
 
@@ -64,7 +66,6 @@ For a new user setting this up on their own Google account:
    # Dry-run classification against recent emails (logs only, sends nothing)
    clasp run test
 
-   # View Cloud Logging output
    clasp logs
 
    # Activate the 5-minute forwarding trigger
@@ -73,6 +74,8 @@ For a new user setting this up on their own Google account:
 
 ## Notes
 
-- After manifest/API updates, create or update a deployment with `clasp deploy` (or `clasp redeploy`).
-- `README.md` is ignored by `clasp push` automatically because `clasp` only uploads `.js`/`.gs`, `.html`, and `appsscript.json`.
-- Never commit `.clasprc.json`, `client_secret_*.json`, or `.clasp.json` (if keeping your personal `scriptId` private) to a public repository.
+- `clasp push` updates the script the 5-minute trigger runs. Push finished code. `clasp deploy` is only for the Execution API used by `clasp run`.
+- Adding a scope to `appsscript.json` does not take effect until you run the script once and accept the consent screen.
+- `npm test` runs the classifier checks. GitHub Actions runs the same command. It does not push to Apps Script.
+- `.claspignore` stops `test/**` from being uploaded. Any other `.js` file in the project is part of the live script.
+- Never commit `.clasprc.json`, `client_secret_*.json`, or `.clasp.json`.

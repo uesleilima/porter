@@ -1,0 +1,7 @@
+{
+  "name": "selective-forward",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}

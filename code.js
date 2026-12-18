@@ -584,10 +584,8 @@ function run() {
     let token = props.getProperty('page') || '';
     if (!scanAfter) {
       const scanned = Number(props.getProperty('scanned'));
-      const outage = Date.parse('2026-12-14T16:20:00Z');
-      const floor = scanned
-        ? Math.max(start, scanned - 10 * 60 * 1000)
-        : Math.max(outage, now - 7 * DAY);
+      // install() records `scanned`. With no cursor, start there so older mail is not replayed.
+      const floor = scanned ? Math.max(start, scanned - 10 * 60 * 1000) : start;
       scanAfter = String(floor);
       props.setProperty('scan_after', scanAfter);
       props.setProperty('scan_began', String(now));
