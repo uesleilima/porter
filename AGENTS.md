@@ -5,7 +5,8 @@ Porter forwards approved Gmail to a dedicated assistant mailbox. `code.js` runs 
 ## Layout
 
 - `code.js` is the whole Apps Script project: `classify`, `configure`, `test`, `install`, `uninstall`, and `run`.
-- `test/classify.test.js` loads `code.js` in a Node `vm` and checks `classify()` only. Tests send no mail.
+- `test/load.js` loads `code.js` in a Node `vm` with fake Apps Script services (`Utilities`, `PropertiesService`, `UrlFetchApp`, ...). Tests send no mail and call no Google API.
+- `test/classify.test.js` checks `classify()` with table-driven cases. `test/mime.test.js` checks the forward's MIME and header helpers. `test/run.test.js` drives `configure`, `install`, `uninstall`, and `run` against a fake Gmail REST API.
 - `appsscript.json` is the manifest (V8, `Europe/Brussels`). `.claspignore` drops `test/**` on push. Any other `.js` file in the repo is uploaded and becomes part of the live script.
 - Addresses live in Script Properties (`DEST_EMAIL`, optional `OWN_EMAILS`, optional `ONLY_FROM`), not in source.
 
@@ -13,7 +14,7 @@ Porter forwards approved Gmail to a dedicated assistant mailbox. `code.js` runs 
 
 `gcloud` and `clasp` (`npm install -g @google/clasp`) are required. Use the same Google account for both.
 
-Prefer `gcloud` for the initial Cloud project: sign in, set the account and project, enable `script.googleapis.com` and `logging.googleapis.com`, and record the project number. The Desktop OAuth client is the exception. Create it as a Desktop app with personal-mode quick setup, because `gcloud iam oauth-clients` cannot request `https://mail.google.com/`. Use clasp only after that project exists.
+Prefer `gcloud` for the initial Cloud project: sign in, set the account and project, enable `script.googleapis.com` and `logging.googleapis.com`, and record the project number. The Desktop OAuth client is the exception. Create it as a Desktop app with personal-mode quick setup, because `gcloud iam oauth-clients` cannot request `https://mail.google.com/`. Use clasp only after that project exists. Log in with `clasp login --creds client_secret_*.json --use-project-scopes --include-clasp-scopes`, even when clasp says it is already logged in. Then check that `clasp show-authorized-user` reports `(user-provided)`. clasp's shared client can push, but `clasp run` returns 403 with it and Google blocks its Gmail consent.
 
 ## Classifier
 

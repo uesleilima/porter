@@ -59,7 +59,7 @@ const CODE_WORD = String.raw`(?:(?<!postal |zip |area |country |promo |discount 
 const DIGITS = String.raw`(?!(?:19|20)\d\d\b)(?:\d{3} \d{3}|\d{4,8})`;
 const OTP = [
   new RegExp(String.raw`\b${CODE_WORD}\b.{0,35}?\b${DIGITS}\b`),
-  new RegExp(String.raw`\b${DIGITS}\b(?:\s+(?:is|e)\s+(?:(?:your|the|uw|je|o|seu)\s+){1,2}(?:\w+\s+){0,2})?\s+\b(?:(?:verification|security|login|sign in|access|one time|auth\w*|verificatie|inlog|beveiliging\w*|verificacao|seguranca|acesso)\s+code|(?:verificatie|beveiligings|inlog|toegangs|bevestigings|aanmeld|herstel)code|codigo(?:\s+de\s+\w+)?|passcode|pin|otp)\b`),
+  new RegExp(String.raw`\b${DIGITS}\b(?:\s+(?:is|e)\s+(?:(?:your|the|uw|je|o|seu)\s+){1,2}(?:\w+\s+){0,2})?\s*\b(?:(?:verification|security|login|sign in|access|one time|auth\w*|verificatie|inlog|beveiliging\w*|verificacao|seguranca|acesso)\s+code|(?:verificatie|beveiligings|inlog|toegangs|bevestigings|aanmeld|herstel)code|codigo(?:\s+de\s+\w+)?|passcode|pin|otp)\b`),
 ];
 
 // "we never ask you to reveal security codes" is a footer, not a code.
@@ -326,7 +326,9 @@ function sendRaw(raw, threadId) {
   }
   const code = response.getResponseCode();
   if (code < 200 || code >= 300) {
-    throw new Error('Gmail send failed (' + code + '): ' + response.getContentText().slice(0, 300));
+    const err = new Error('Gmail send failed (' + code + '): ' + response.getContentText().slice(0, 300));
+    err.code = code;
+    throw err;
   }
 }
 
@@ -363,21 +365,28 @@ function test() {
     console.log(line);
     lines.push(line);
   };
-  const threads = GmailApp.search('newer_than:14d', 0, 100);
+  const items = (listMessages('newer_than:14d', '', 100) || {}).messages || [];
   let skippedOwn = 0;
   let checked = 0;
-  threads.forEach((thread) =>
-    thread.getMessages().forEach((msg) => {
-      if (msg.isDraft() || inList(address(msg.getFrom()), cfg.own)) {
-        skippedOwn++;
-        return;
-      }
-      checked++;
-      const reason = verdict(msg, cfg);
-      log(`${reason ? `BLOCK (${reason})` : 'FORWARD'} | ${msg.getFrom()} | ${msg.getSubject()}`);
-    }));
+  items.forEach((item) => {
+    let full;
+    try {
+      full = gmailApi('/messages/' + item.id + '?format=full');
+    } catch (e) {
+      if (e.code === 404) return;
+      throw e;
+    }
+    const msg = toMessage(item.id, full);
+    if ((full.labelIds || []).includes('DRAFT') || inList(address(msg.getFrom()), cfg.own)) {
+      skippedOwn++;
+      return;
+    }
+    checked++;
+    const reason = verdict(msg, cfg);
+    log(`${reason ? `BLOCK (${reason})` : 'FORWARD'} | ${msg.getFrom()} | ${msg.getSubject()}`);
+  });
   if (!checked) {
-    log(`No eligible emails in the last 14 days (total threads=${threads.length}, skipped own=${skippedOwn}).`);
+    log(`No eligible emails in the last 14 days (total messages=${items.length}, skipped own=${skippedOwn}).`);
     log(`Synthetic block test: ${classify({ from: 'noreply@example.com', subject: 'Your login code', plain: 'Use code 482910 to sign in', html: '' })}`);
     log(`Synthetic forward test: ${classify({ from: 'billing@example.com', subject: 'Your monthly invoice', plain: 'Please find your summary attached.', html: '' }) || 'FORWARD'}`);
   }
@@ -486,6 +495,21 @@ function asMessage(id, meta) {
   };
 }
 
+// Wraps a format=full Gmail API message in the GmailMessage methods verdict() and forward() use.
+function toMessage(id, full) {
+  const headers = headerMap(full.payload);
+  const bodies = { plain: '', html: '' };
+  collectText(id, full.payload, bodies);
+  return asMessage(id, {
+    from: headers.from || '',
+    subject: headers.subject || '',
+    plain: bodies.plain,
+    html: bodies.html,
+    headers,
+    threadId: full.threadId,
+  });
+}
+
 // Auth and quota failures must not count as a bad message, or the backlog gets skipped.
 function isRetryStop(err) {
   const code = err && err.code;
@@ -538,26 +562,18 @@ function handleMessage(id, cfg, props, since, now) {
     }
     throw e;
   }
-  const headers = headerMap(full.payload);
-  const bodies = { plain: '', html: '' };
-  collectText(id, full.payload, bodies);
-  const from = headers.from || '';
+  const msg = toMessage(id, full);
   const draft = (full.labelIds || []).includes('DRAFT');
-  if ((Number(full.internalDate) || 0) < since || draft || inList(address(from), cfg.own)) {
+  if ((Number(full.internalDate) || 0) < since || draft || inList(address(msg.getFrom()), cfg.own)) {
     props.setProperty(key, String(now));
     return 'ignore';
   }
-  const msg = asMessage(id, {
-    from,
-    subject: headers.subject || '',
-    plain: bodies.plain,
-    html: bodies.html,
-    headers,
-    threadId: full.threadId,
-  });
   try {
-    if (verdict(msg, cfg)) markBlocked(props, full.threadId);
-    else forward(msg, cfg.dest);
+    const reason = verdict(msg, cfg);
+    if (reason) {
+      markBlocked(props, full.threadId);
+      console.log(`BLOCK (${reason}) | ${msg.getFrom()} | ${msg.getSubject()}`);
+    } else forward(msg, cfg.dest);
     props.setProperty(key, String(now));
     props.deleteProperty('f_' + id);
     return 'ok';

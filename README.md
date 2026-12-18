@@ -215,7 +215,18 @@ Run this from the repository root, so clasp can read the manifest:
 clasp login --creds client_secret_XXXX.json --use-project-scopes --include-clasp-scopes
 ```
 
-Approve the consent screen as the same account.
+Approve the consent screen as the same account. clasp warns `You seem to already be logged in` when an earlier login exists. The new login replaces it.
+
+Check that clasp now uses your client:
+
+```sh
+clasp show-authorized-user
+```
+
+The `OAuth client ID` has to start with your project **number** and end with `(user-provided)`.
+
+> [!WARNING]
+> Do not skip this step because clasp is already logged in. A plain `clasp login`, without `--creds`, uses clasp's shared client. `clasp push` works with it, but `clasp run` fails with `Unable to run script function` (403), and Google blocks the consent screen with **This app is blocked** when that client asks for Gmail access.
 
 <details>
 <summary>What the two scope flags request</summary>
@@ -376,7 +387,10 @@ Common tasks:
 | `Missing DEST_EMAIL in Script Properties` | Run `configure` ([step 3.3](#33-configure-and-install)) or set `DEST_EMAIL` in **Project Settings**. |
 | `Run install() first` | Run `clasp run install`. |
 | `clasp create` fails | Turn on the user-level Apps Script API ([step 2.3](#23-turn-on-the-apps-script-api-for-your-user)). |
-| `clasp run` or `clasp logs` fails | Check that `projectId` is set in `.clasp.json`, the Cloud project is attached ([step 2.6](#26-attach-the-cloud-project-to-the-script)), and `clasp deploy` has created the API executable deployment ([step 3.1](#31-push-and-deploy)). |
+| `clasp run` fails with `Unable to run script function. Please make sure you have permission` | clasp is not logged in with your Desktop client, or the login is missing the `appsscript.json` scopes. `clasp show-authorized-user` has to show `(user-provided)` and a client ID that starts with your project number. If it does not, log in again as in [step 2.4](#24-log-clasp-in-with-the-desktop-client). |
+| **This app is blocked** on the consent screen | `clasp login` ran without `--creds`, so it used clasp's shared client, which Google does not allow to request Gmail access. Log in with your own client JSON ([step 2.4](#24-log-clasp-in-with-the-desktop-client)). |
+| `clasp run` or `clasp logs` fails for another reason | Check that `projectId` is set in `.clasp.json`, the Cloud project is attached ([step 2.6](#26-attach-the-cloud-project-to-the-script)), and `clasp deploy` has created the API executable deployment ([step 3.1](#31-push-and-deploy)). |
+| `Gmail API 403: Quota exceeded … Units per minute per user` | A burst of Gmail API reads, for example `clasp run test` right after a trigger run. Wait a minute and run it again. The trigger retries by itself. |
 | The trigger cannot use Gmail | Run `test` once in the Apps Script editor and accept the authorization dialog ([step 3.2](#32-authorize-gmail-access-in-the-browser)). |
 | A new scope in `appsscript.json` has no effect | Log in again with `--use-project-scopes` and accept the new scope. The personal-mode client has no separate consent screen to edit. |
 | A message was not forwarded | Run `clasp run test` to see its verdict, and look for the `agent/blocked` label on its thread. |
@@ -388,7 +402,10 @@ Common tasks:
 | [code.js](code.js) | The whole Apps Script project: classifier (`classify`, `verdict`), config (`configure`, `getConfig`), dry run (`test`), trigger management (`install`, `uninstall`), and forwarding loop (`run`). |
 | [appsscript.json](appsscript.json) | Manifest: V8 runtime, `Europe/Brussels` time zone, Execution API access, and OAuth scopes. Porter does not depend on the time zone, because the scan cursor uses absolute timestamps. Change it to your own if you prefer. |
 | [docs/](docs) | Images used by this README. |
-| [test/classify.test.js](test/classify.test.js) | Node tests for `classify()`. They send no mail. |
+| [test/classify.test.js](test/classify.test.js) | Node tests for `classify()` in English, Portuguese, and Dutch. |
+| [test/mime.test.js](test/mime.test.js) | Tests for the forward's MIME, header folding, and encoding helpers. |
+| [test/run.test.js](test/run.test.js) | Tests for `configure`, `install`, `uninstall`, and `run` against a fake Gmail API: forwarding, labelling, paging, retries, and quota stops. |
+| [test/load.js](test/load.js) | Loads `code.js` into a Node `vm` with stand-ins for Apps Script services. No test sends mail or calls Google. |
 | [.clasp.json.example](.clasp.json.example) | Shape of the local `.clasp.json` (`scriptId`, `projectId`). |
 | [.claspignore](.claspignore) | Keeps tests and tooling out of `clasp push`. |
 
