@@ -3,6 +3,8 @@
  *   configure(dest, own?, onlyFrom?) -> saves email settings in Script Properties
  *   test()                           -> logs what would be forwarded or blocked (sends nothing)
  *   install()                        -> starts forwarding new emails every 5 minutes
+ *   uninstall()                      -> stops forwarding (removes the trigger, keeps settings)
+ *   run()                            -> trigger handler: forwards or labels new emails
  *
  * Script Properties (Project Settings -> Script Properties, or configure()):
  *   DEST_EMAIL  (required) destination assistant email
@@ -394,10 +396,14 @@ function install() {
   const now = Date.now();
   props.setProperty('start', String(now));
   props.setProperty('scanned', String(now));
+  uninstall();
+  ScriptApp.newTrigger('run').timeBased().everyMinutes(5).create();
+}
+
+function uninstall() {
   ScriptApp.getProjectTriggers()
     .filter((t) => t.getHandlerFunction() === 'run')
     .forEach((t) => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('run').timeBased().everyMinutes(5).create();
 }
 
 // Reads go through the Gmail API. GmailApp.search of the same day, every 5 minutes,

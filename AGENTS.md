@@ -4,7 +4,7 @@ Porter forwards approved Gmail to a dedicated assistant mailbox. `code.js` runs 
 
 ## Layout
 
-- `code.js` is the whole Apps Script project: `classify`, `configure`, `test`, `install`, and `run`.
+- `code.js` is the whole Apps Script project: `classify`, `configure`, `test`, `install`, `uninstall`, and `run`.
 - `test/classify.test.js` loads `code.js` in a Node `vm` and checks `classify()` only. Tests send no mail.
 - `appsscript.json` is the manifest (V8, `Europe/Brussels`). `.claspignore` drops `test/**` on push. Any other `.js` file in the repo is uploaded and becomes part of the live script.
 - Addresses live in Script Properties (`DEST_EMAIL`, optional `OWN_EMAILS`, optional `ONLY_FROM`), not in source.
