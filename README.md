@@ -10,6 +10,36 @@ Approved emails are forwarded with the raw message attached as `original.eml` so
 - **Send-as alias & thread preservation:** On `assistant@gmail.com`, `main@gmail.com` is configured under **Send mail as** with **Treat as an alias** checked, an empty Reply-To, and set as the default reply address. Each forward copies `In-Reply-To` and `References` from the original message, is filed in that same thread, and attaches `original.eml`. The assistant replies to that forwarded message, with `From: Your Name <main@gmail.com>` and `Bcc: main@gmail.com`, so the reply joins the original conversation on the main account. Loop prevention skips own addresses. The prompt to paste into the assistant is below.
 - **Why Apps Script instead of native Gmail filters:** Gmail's filter parser wraps negative search queries in `(-...)` and fails to reliably exclude security alerts, OTPs, and reset links across English, Portuguese, and Dutch while keeping normal `noreply@` receipts and travel emails.
 
+## Gmail accounts
+
+Porter needs two Gmail addresses. `main@gmail.com` is the inbox you read. `assistant@gmail.com` is the only mailbox the assistant opens. Create the assistant account, and the send-as alias below, before `configure` and `install`.
+
+### 1. Create the assistant account
+
+Create `assistant@gmail.com` in a browser profile of its own, separate from the profile you use for `main@gmail.com`. The two Google sessions then do not share a login.
+
+- Use the account owner's real date of birth. A made-up date can lock the account behind an age check.
+- Set the Google account name to a personal name. A name like "assistant" or "bot" is more likely to be treated as automated mail.
+- Prefer a recovery address on another provider that already has two-factor authentication, so security mail for the assistant account stays off `main@gmail.com`. `main@gmail.com` can be the recovery address instead. Porter does not forward mail from `accounts.google.com`.
+
+### 2. Send mail as the main address
+
+On `assistant@gmail.com`, open **Settings → See all settings → Accounts and Import → Send mail as** and add `main@gmail.com`.
+
+- **Name:** the name recipients should see.
+- **Email address:** `main@gmail.com`.
+- **Treat as an alias:** checked. Gmail treats the two addresses as the same person. Replies from other people arrive at `main@gmail.com`, Reply-To stays empty, and the main address stays off Cc.
+- Leave **Specify a different reply-to address** unchecked. Replies then come back to `main@gmail.com`.
+
+Gmail sends a confirmation to `main@gmail.com`. Open it in the main inbox and confirm the address. Then, still under **Send mail as**:
+
+- Make `main@gmail.com` the default.
+- Choose **Always reply from the default address**.
+
+### 3. Leave forwarding off on the main account
+
+On `main@gmail.com`, open **Settings → See all settings → Forwarding and POP/IMAP** and leave **Disable forwarding** selected. Porter sends each approved message. Gmail forwarding would copy the security mail and one-time codes that the script holds back.
+
 ## Assistant prompt
 
 Paste this into the assistant that reads the dedicated mailbox. Replace both addresses with yours.
@@ -76,7 +106,7 @@ gcloud --version
 clasp --version
 ```
 
-Use one Google account for `gcloud` and clasp. That account owns the Cloud project and the Apps Script project.
+Use one Google account for `gcloud` and clasp. That account owns the Cloud project and the Apps Script project. It is `main@gmail.com` from [Gmail accounts](#gmail-accounts). Create `assistant@gmail.com` and the send-as alias before the `configure` and `install` commands below.
 
 `clasp create` and `clasp push` need the user-level Apps Script API switch. `clasp run`, `clasp logs`, and `clasp deploy` also need a standard Cloud project with the Apps Script API enabled, linked to the script, and a Desktop OAuth client from that project. Create the Cloud project first. Google only accepts the link after the script exists, so the link is the first step after `clasp create`.
 
