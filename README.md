@@ -1,8 +1,24 @@
-# Porter
+<p align="center">
+  <img src="logo.png" alt="Porter" width="147" />
+</p>
 
-Porter is a Google Apps Script project that forwards incoming email from your main Gmail account to a dedicated assistant mailbox, and holds back security alerts, OTPs, password resets, OAuth notices, and auth links.
+<h1 align="center">Porter</h1>
+
+Porter is a Google Apps Script project that forwards incoming email from your main Gmail account to a dedicated assistant mailbox, and holds back security alerts, OTPs, password resets, OAuth notices, and auth links. Phrase rules cover English, Portuguese, and Dutch. Another language is included only when you add its phrases in `code.js`.
 
 Approved emails are forwarded with the raw message attached as `original.eml` so `From`, `Message-ID`, and attachments are preserved. Blocked threads are labeled `agent/blocked` when running via the trigger.
+
+## What you need
+
+A Google account. That is the whole requirement.
+
+Gmail and Google Apps Script come with every Google account, and both are free. Porter runs as an Apps Script on the main account and forwards approved mail to a second Gmail address on a second free Google account. The 5-minute trigger runs on Google's servers, so the computer you used to install it can stay off.
+
+Your mail stays in those accounts, under your control. The script runs as you. It reads and sends only through the Gmail API, and the only copy it makes is the forward into the assistant mailbox you created.
+
+The `gcloud` and clasp commands in [Setup](#setup) only copy this repository onto that account. The Cloud project they create is a personal-mode project on the free tier. After `install`, day-to-day Porter is Gmail and Apps Script.
+
+Any agent that can run a terminal can carry out that setup. The steps are ordinary CLI commands. Point the agent at this README and your two addresses. You still sign in to Google and confirm the send-as alias in the browser.
 
 ## Architecture & Motivation
 
@@ -12,7 +28,7 @@ Approved emails are forwarded with the raw message attached as `original.eml` so
 
 ## Gmail accounts
 
-Porter needs two Gmail addresses. `main@gmail.com` is the inbox you read. `assistant@gmail.com` is the only mailbox the assistant opens. Create the assistant account, and the send-as alias below, before `configure` and `install`.
+Porter needs two Gmail addresses, each on a free Google account. `main@gmail.com` is the inbox you read. `assistant@gmail.com` is the only mailbox the assistant opens. Create the assistant account, and the send-as alias below, before `configure` and `install`.
 
 ### 1. Create the assistant account
 
@@ -84,7 +100,9 @@ clasp run configure -p '["assistant@gmail.com", "main@gmail.com"]'
 
 ## How Filtering Works
 
-`classify()` checks messages across English, Portuguese, and Dutch in order:
+Phrase rules cover English, Portuguese, and Dutch. Those are the only languages included. Sender blocks, auth-like addresses, and reset or verify links still apply no matter the language. Subject and body phrases for any other language are included only when you add them in `code.js`.
+
+`classify()` checks each message in this order:
 
 1. **Sender & loop guards:** Skips own addresses, blocks known security senders in `BLOCKED_SENDERS`, blocks local-parts matching `BLOCKED_LOCAL` (`security`, `verify`, `auth`, `otp`, `2fa`, etc.), and enforces `ONLY_FROM` if configured.
 2. **Subject-only patterns (`SUBJECT_ONLY`):** Blocks security/auth keywords in the subject, including Dutch compounds such as `accountbeveiliging` (excluding common non-alert terms like `information security` or `security lead`).
@@ -96,7 +114,7 @@ clasp run configure -p '["assistant@gmail.com", "main@gmail.com"]'
 
 ### Prerequisites
 
-Install these two CLIs before the steps below:
+The running script needs only the free Gmail and Apps Script on your Google account. Install these two CLIs to copy this repo onto that account. An agent with a terminal can run the commands below. You approve each Google sign-in when the browser opens.
 
 - [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (`gcloud`), to select the Cloud project and enable its APIs.
 - [clasp](https://github.com/google/clasp) (`npm install -g @google/clasp`), to create, push, and run the Apps Script project.
@@ -124,7 +142,7 @@ gcloud config set account you@gmail.com
 
 ### 2. Create a Cloud project for personal use
 
-Create the project with [Quick setup for personal use](https://developers.google.com/workspace/guides/configure-mcp-servers#quick-setup). Personal mode makes a project and an OAuth client that work only for your Google Account, with no separate consent screen and no app verification.
+Create the project with [Quick setup for personal use](https://developers.google.com/workspace/guides/configure-mcp-servers#quick-setup). Personal mode makes a project and an OAuth client that work only for your Google Account, with no separate consent screen and no app verification. The project stays on the free tier.
 
 clasp uses a localhost redirect, so open [personal mode](https://console.cloud.google.com/auth/overview/personal) while signed in as the same account as `gcloud auth login` and set the application type to **Desktop app**. The page defaults to a Web application client, which clasp cannot use.
 
