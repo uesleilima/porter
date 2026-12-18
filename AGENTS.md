@@ -1,0 +1,28 @@
+# AGENTS.md
+
+Selective Gmail forwarding for a dedicated assistant mailbox. `code.js` runs on the main account via a 5-minute trigger. It forwards approved mail with the raw message attached as `original.eml` and blocks security alerts, OTPs, password resets, and auth links in English, Portuguese, and Dutch.
+
+## Layout
+
+- `code.js` is the whole Apps Script project: `classify`, `configure`, `test`, `install`, and `run`.
+- `test/classify.test.js` loads `code.js` in a Node `vm` and checks `classify()` only. Tests send no mail.
+- `appsscript.json` is the manifest (V8, `Europe/Brussels`). `.claspignore` drops `test/**` on push. Any other `.js` file in the repo is uploaded and becomes part of the live script.
+- Addresses live in Script Properties (`DEST_EMAIL`, optional `OWN_EMAILS`, optional `ONLY_FROM`), not in source.
+
+## Setup
+
+`gcloud` and `clasp` (`npm install -g @google/clasp`) are required. Use the same Google account for both.
+
+Prefer `gcloud` for the initial Cloud project: sign in, set the account and project, enable `script.googleapis.com` and `logging.googleapis.com`, and record the project number. The Desktop OAuth client is the exception. Create it as a Desktop app with personal-mode quick setup, because `gcloud iam oauth-clients` cannot request `https://mail.google.com/`. Use clasp only after that project exists.
+
+## Classifier
+
+`classify(message, { own, onlyFrom })` returns `null` to forward, or a reason string (`own`, `sender`, `not allowlisted`, `subject: …`, `phrase: …`, `numeric code`, `auth/reset link`).
+
+Patterns run on lowercased text with accents and punctuation stripped. Keep subject-only rules from blocking receipts, ignore fraud footers that do not contain a real code, and leave tracking, postal, order, and promo codes alone. Add a failing test in `test/classify.test.js` before changing a rule.
+
+## Checks
+
+`npm test` is the local and CI check. Do not `clasp push`, `clasp deploy`, or `clasp run` unless asked. A push updates the script the trigger already runs.
+
+Never commit `.clasp.json`, `.clasprc.json`, or `client_secret*.json`. Adding an OAuth scope requires a new clasp login with `--use-project-scopes`.

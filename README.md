@@ -15,7 +15,7 @@ Approved emails are forwarded with the raw message attached as `original.eml` so
 - `code.js` — Classifier rules (`classify`, `verdict`), Script Properties config (`configure`, `getConfig`), dry-run tester (`test`), trigger installer (`install`), and forwarding loop (`run`)
 - `appsscript.json` — Apps Script manifest (`V8` runtime, `Europe/Brussels` timezone, `executionApi`, `oauthScopes`)
 - `test/classify.test.js` — Node tests for `classify()`. They do not send mail
-- `.clasp.json.example` — Shape of the local clasp binding. Copy it to `.clasp.json` and fill in your own `scriptId` and `projectId`
+- `.clasp.json.example` — Shape of the local clasp binding. `scriptId` is the Apps Script project. `projectId` is the standard Cloud project id from the setup below. Copy it to `.clasp.json` and fill both in. Do not commit `.clasp.json`
 - `.claspignore` — Keeps tests and tooling out of `clasp push`
 - `LICENSE` — Apache License 2.0
 
@@ -27,7 +27,7 @@ Email addresses are stored in Apps Script **Script Properties** (not in `code.js
 - `OWN_EMAILS` (*optional*) — Comma-separated own addresses/domains to skip for loop prevention. The script owner's email (`Session.getEffectiveUser().getEmail()`) and `DEST_EMAIL` are always included automatically.
 - `ONLY_FROM` (*optional*) — Comma-separated allowlist of sender emails/domains; when empty, all non-blocked senders pass.
 
-You can set these either in the Apps Script editor (**Project Settings → Script Properties**) or from the CLI via `configure`:
+You can set these either in the Apps Script editor (**Project Settings → Script Properties**) or, after the setup below, from the CLI via `configure`:
 
 ```sh
 clasp run configure -p '["assistant@gmail.com", "main@gmail.com"]'
@@ -43,39 +43,126 @@ clasp run configure -p '["assistant@gmail.com", "main@gmail.com"]'
 4. **Numeric OTPs (`OTP`):** Blocks 4–8 digit codes (or `NNN NNN`, excluding years) near security/verification code words while ignoring postal, tracking, order, and promo/discount code phrases.
 5. **Auth links (`LINK`):** Blocks password-reset, magic-link, account-activation, and email-verification URLs, including slash-separated paths such as `/reset/password` and `/verify/email`.
 
-## Setup & Common `clasp` Commands
+## Setup
 
-For a new user setting this up on their own Google account:
+### Prerequisites
 
-1. Create an Apps Script project (or `clasp create`) and bind it to a standard GCP project with the **Apps Script API** enabled.
-2. Authenticate `clasp` with your Desktop OAuth client and project scopes:
-   ```sh
-   clasp login --creds /path/to/client_secret.json --use-project-scopes --include-clasp-scopes
-   ```
-3. Copy `.clasp.json.example` to `.clasp.json`, set your `scriptId` and `projectId`, then push, configure, and install the trigger:
-   ```sh
-   npm test
+Install these two CLIs before the steps below:
 
-   clasp status
-   clasp pull
-   clasp push
+- [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (`gcloud`), to select the Cloud project and enable its APIs.
+- [clasp](https://github.com/google/clasp) (`npm install -g @google/clasp`), to create, push, and run the Apps Script project.
 
-   # Save Script Properties (destEmail, optional ownEmails, optional onlyFrom)
-   clasp run configure -p '["assistant@gmail.com"]'
+```sh
+gcloud --version
+clasp --version
+```
 
-   # Dry-run classification against recent emails (logs only, sends nothing)
-   clasp run test
+Use one Google account for `gcloud` and clasp. That account owns the Cloud project and the Apps Script project.
 
-   clasp logs
+`clasp create` and `clasp push` need the user-level Apps Script API switch. `clasp run`, `clasp logs`, and `clasp deploy` also need a standard Cloud project with the Apps Script API enabled, linked to the script, and a Desktop OAuth client from that project. Create the Cloud project first. Google only accepts the link after the script exists, so the link is the first step after `clasp create`.
 
-   # Activate the 5-minute forwarding trigger
-   clasp run install
-   ```
+`gcloud iam oauth-clients` cannot request `https://mail.google.com/`. Create the Cloud project and the Desktop OAuth client together with [Quick setup for personal use](https://developers.google.com/workspace/guides/configure-mcp-servers#quick-setup).
+
+### 1. Sign in to gcloud
+
+```sh
+gcloud auth login
+gcloud auth list
+gcloud config set account you@gmail.com
+```
+
+`gcloud config` can still name a project after the credentials are gone. `gcloud auth list` has to show the account you will use below.
+
+### 2. Create a Cloud project for personal use
+
+Create the project with [Quick setup for personal use](https://developers.google.com/workspace/guides/configure-mcp-servers#quick-setup). Personal mode makes a project and an OAuth client that work only for your Google Account, with no separate consent screen and no app verification.
+
+clasp uses a localhost redirect, so open [personal mode](https://console.cloud.google.com/auth/overview/personal) while signed in as the same account as `gcloud auth login` and set the application type to **Desktop app**. The page defaults to a Web application client, which clasp cannot use.
+
+1. In **Select Project**, click **Create a new project** and finish the project form. To reuse one, select an existing personal-mode project.
+2. If the console reports that you lack `resourcemanager.projects.create`, select a project you already own, or ask an administrator for the Project Creator role (`roles/resourcemanager.projectCreator`). The guide links the details.
+3. Name the OAuth client, agree to the Google API Services User Data Policy, and continue.
+
+The page creates the project, enables the core Workspace APIs and MCP services, and creates the Desktop client. Download the client JSON when it is offered. The repo ignores `client_secret*.json`.
+
+Personal mode does not enable the Apps Script API or Cloud Logging. Point `gcloud` at the new project and enable those:
+
+```sh
+gcloud config set project PROJECT_ID
+gcloud services enable script.googleapis.com logging.googleapis.com
+gcloud projects describe PROJECT_ID --format='value(projectNumber)'
+```
+
+Keep both values:
+
+- `PROJECT_ID` goes in `.clasp.json` as `projectId`. clasp uses it for Cloud Logging and the API console.
+- The project **number** is what the Apps Script settings page asks for when you attach the project.
+
+### 3. Turn on the Apps Script API for your user
+
+Open [Apps Script user settings](https://script.google.com/home/usersettings) and turn **Google Apps Script API** on.
+
+This switch lets clasp call `script.google.com` as you. `gcloud services enable script.googleapis.com` is a separate switch on the Cloud project. `clasp create` fails until the user setting is on.
+
+### 4. Log clasp in with that Desktop client
+
+Use the client JSON downloaded in step 2. If the page did not save a file, open [Google Auth Platform → Clients](https://console.cloud.google.com/auth/clients) for `PROJECT_ID` and download the Desktop client.
+
+From this directory, so clasp can read the manifest:
+
+```sh
+clasp login --creds client_secret_XXXX.json --use-project-scopes --include-clasp-scopes
+```
+
+`--use-project-scopes` requests the scopes in `appsscript.json`. `--include-clasp-scopes` also requests the scopes clasp needs to push, deploy, and read logs (`script.projects`, `script.deployments`, `script.webapp.deploy`, `drive.file`, `drive.metadata.readonly`, `service.management`, `logging.read`, `cloud-platform`, and the userinfo scopes). Approve the consent screen as the same account.
+
+### 5. Create the Apps Script project
+
+`clasp create` writes `.clasp.json` and then pulls the new script into the current directory, which replaces a local `appsscript.json`. Create it in an empty directory, then bring only `.clasp.json` back.
+
+```sh
+mkdir -p /tmp/selective-forward-bootstrap
+cd /tmp/selective-forward-bootstrap
+clasp create --title "selective-forward" --type standalone
+```
+
+Copy that `.clasp.json` into this repo and set `projectId` to `PROJECT_ID` from step 2. `rootDir` stays `""`.
+
+### 6. Attach the Cloud project to the script
+
+Open `https://script.google.com/home/projects/SCRIPT_ID/settings` (the `scriptId` in `.clasp.json`). Under **Google Cloud Platform (GCP) Project**, choose **Change project**, paste the project **number** from step 2, and confirm.
+
+Writing `projectId` into `.clasp.json` does not attach the script. The settings page does.
+
+### 7. Push, deploy, configure, and install
+
+```sh
+npm test
+
+clasp status
+clasp push --force
+
+# API executable deployment used by clasp run
+clasp deploy -d "execution api"
+
+# Save Script Properties (destEmail, optional ownEmails, optional onlyFrom)
+clasp run configure -p '["assistant@gmail.com", "main@gmail.com"]'
+
+# Dry-run classification against recent emails (logs only, sends nothing)
+clasp run test
+
+clasp logs
+
+# Activate the 5-minute forwarding trigger
+clasp run install
+```
+
+The first `clasp push` needs `--force` because the manifest in this repo replaces the empty manifest created with the script. A later manifest change needs `--force` again when the shell cannot ask for confirmation.
 
 ## Notes
 
-- `clasp push` updates the script the 5-minute trigger runs. Push finished code. `clasp deploy` is only for the Execution API used by `clasp run`.
-- Adding a scope to `appsscript.json` does not take effect until you run the script once and accept the consent screen.
+- `clasp push` updates the script the 5-minute trigger runs. Push finished code. `clasp deploy` creates the API executable deployment that `clasp run` calls.
+- Adding a scope to `appsscript.json` does not take effect until you log in again with `--use-project-scopes` and accept the new scope. The personal-mode client has no separate consent screen to edit.
 - `npm test` runs the classifier checks. GitHub Actions runs the same command. It does not push to Apps Script.
 - `.claspignore` stops `test/**` from being uploaded. Any other `.js` file in the project is part of the live script.
 - Never commit `.clasprc.json`, `client_secret_*.json`, or `.clasp.json`.
