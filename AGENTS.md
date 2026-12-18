@@ -12,9 +12,9 @@ Porter forwards approved Gmail to a dedicated assistant mailbox. `code.js` runs 
 
 ## Setup
 
-`gcloud` and `clasp` (`npm install -g @google/clasp`) are required. Use the same Google account for both.
+`gcloud` is required. clasp is a pinned devDependency: run `npm install`, then call it as `npx clasp` (npm scripts find it on their own). Use the same Google account for both.
 
-Prefer `gcloud` for the initial Cloud project: sign in, set the account and project, enable `script.googleapis.com` and `logging.googleapis.com`, and record the project number. The Desktop OAuth client is the exception. Create it as a Desktop app with personal-mode quick setup, because `gcloud iam oauth-clients` cannot request `https://mail.google.com/`. Use clasp only after that project exists. Log in with `clasp login --creds client_secret_*.json --use-project-scopes --include-clasp-scopes`, even when clasp says it is already logged in. Then check that `clasp show-authorized-user` reports `(user-provided)`. clasp's shared client can push, but `clasp run` returns 403 with it and Google blocks its Gmail consent.
+Prefer `gcloud` for the initial Cloud project: sign in, set the account and project, enable `script.googleapis.com` and `logging.googleapis.com`, and record the project number. The Desktop OAuth client is the exception. Create it as a Desktop app with personal-mode quick setup, because `gcloud iam oauth-clients` cannot request `https://mail.google.com/`. Use clasp only after that project exists. Log in with `npx clasp login --creds client_secret_*.json --use-project-scopes --include-clasp-scopes`, even when clasp says it is already logged in. Then check that `npx clasp show-authorized-user` reports `(user-provided)`. clasp's shared client can push, but `clasp run` returns 403 with it and Google blocks its Gmail consent.
 
 ## Classifier
 
@@ -24,6 +24,6 @@ Patterns run on lowercased text with accents and punctuation stripped. Keep subj
 
 ## Checks
 
-`npm test` is the local and CI check. Do not `clasp push`, `clasp deploy`, or `clasp run` unless asked. A push updates the script the trigger already runs.
+`npm test` is the local and CI check. `npm run push` runs it before `clasp push`; use it instead of a bare `clasp push`. Do not push, `clasp deploy`, or `clasp run` unless asked. A push updates the script the trigger already runs.
 
 Never commit `.clasp.json`, `.clasprc.json`, or `client_secret*.json`. Adding an OAuth scope requires a new clasp login with `--use-project-scopes`.

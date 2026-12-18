@@ -2,6 +2,10 @@
   "name": "porter",
   "private": true,
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "push": "npm test && clasp push"
+  },
+  "devDependencies": {
+    "@google/clasp": "3.4.1"
   }
 }

@@ -91,8 +91,8 @@ sequenceDiagram
 | --- | --- |
 | Two free Google accounts | `main@gmail.com` is the inbox you read and runs Porter. `assistant@gmail.com` is the only mailbox the assistant opens. |
 | [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (`gcloud`) | One-time: select the Cloud project and enable its APIs. |
-| [clasp](https://github.com/google/clasp) (`npm install -g @google/clasp`) | One-time: create, push, and run the Apps Script project. |
-| Node.js | Running `npm test` before a push. CI uses Node 22. |
+| [clasp](https://github.com/google/clasp) | Create, push, and run the Apps Script project. `npm install` adds the version pinned in `package.json`. Run it as `npx clasp`. |
+| Node.js | Running the tests, which `npm run push` does before every push. CI uses Node 22. |
 
 The Cloud project is a personal-mode project on the free tier. After `install`, Porter is only Gmail and Apps Script.
 
@@ -147,13 +147,16 @@ Use one Google account, `main@gmail.com`, for both `gcloud` and clasp. That acco
 
 ```sh
 gcloud --version
-clasp --version
+
+# From the repository root: installs the pinned clasp
+npm install
+npx clasp --version
 ```
 
 <details>
 <summary><strong>Why a Cloud project is needed</strong></summary>
 
-`clasp create` and `clasp push` need the user-level Apps Script API switch. `clasp run`, `clasp logs`, and `clasp deploy` also need a standard Cloud project with the Apps Script API enabled, linked to the script, and a Desktop OAuth client from that project. Create the Cloud project first. Google only accepts the link after the script exists, so the link is the first step after `clasp create`.
+`clasp create` and `clasp push` need the user-level Apps Script API switch. `clasp run`, `npx clasp logs`, and `clasp deploy` also need a standard Cloud project with the Apps Script API enabled, linked to the script, and a Desktop OAuth client from that project. Create the Cloud project first. Google only accepts the link after the script exists, so the link is the first step after `clasp create`.
 
 `gcloud iam oauth-clients` cannot request `https://mail.google.com/`, so the Cloud project and the Desktop OAuth client are created together with [Quick setup for personal use](https://developers.google.com/workspace/guides/configure-mcp-servers#quick-setup).
 
@@ -212,7 +215,7 @@ Use the client JSON downloaded in step 2.2. If the page did not save a file, ope
 Run this from the repository root, so clasp can read the manifest:
 
 ```sh
-clasp login --creds client_secret_XXXX.json --use-project-scopes --include-clasp-scopes
+npx clasp login --creds client_secret_XXXX.json --use-project-scopes --include-clasp-scopes
 ```
 
 Approve the consent screen as the same account. clasp warns `You seem to already be logged in` when an earlier login exists. The new login replaces it.
@@ -220,7 +223,7 @@ Approve the consent screen as the same account. clasp warns `You seem to already
 Check that clasp now uses your client:
 
 ```sh
-clasp show-authorized-user
+npx clasp show-authorized-user
 ```
 
 The `OAuth client ID` has to start with your project **number** and end with `(user-provided)`.
@@ -237,12 +240,13 @@ The `OAuth client ID` has to start with your project **number** and end with `(u
 
 #### 2.5 Create the Apps Script project
 
-`clasp create` writes `.clasp.json` and then pulls the new script into the current directory, which replaces a local `appsscript.json`. Create it in an empty directory, then bring only `.clasp.json` back.
+`clasp create` writes `.clasp.json` and then pulls the new script into the current directory, which replaces a local `appsscript.json`. Create it in an empty directory, then bring only `.clasp.json` back. `npx` only finds the project's clasp inside the repository, so the commands below call it by path.
 
 ```sh
+CLASP="$PWD/node_modules/.bin/clasp"
 mkdir -p /tmp/porter-bootstrap
 cd /tmp/porter-bootstrap
-clasp create --title "Porter" --type standalone
+"$CLASP" create --title "Porter" --type standalone
 cd -
 cp /tmp/porter-bootstrap/.clasp.json .
 ```
@@ -260,16 +264,16 @@ Writing `projectId` into `.clasp.json` does not attach the script. The settings 
 #### 3.1 Push and deploy
 
 ```sh
-npm test
+npx clasp status
 
-clasp status
-clasp push --force
+# Runs npm test, then clasp push --force
+npm run push -- --force
 
 # API executable deployment used by clasp run
-clasp deploy -d "execution api"
+npx clasp deploy -d "execution api"
 ```
 
-The first `clasp push` needs `--force` because the manifest in this repo replaces the empty manifest created with the script. A later manifest change needs `--force` again when the shell cannot ask for confirmation.
+`npm run push` runs `npm test` first and stops before `clasp push` if a test fails. Arguments after `--` go to `clasp push`. The first push needs `--force` because the manifest in this repo replaces the empty manifest created with the script. A later manifest change needs `--force` again when the shell cannot ask for confirmation.
 
 #### 3.2 Authorize Gmail access in the browser
 
@@ -284,14 +288,14 @@ This first **Run** can stop with `Missing DEST_EMAIL`. The permission grant is a
 
 ```sh
 # Save Script Properties (destEmail, optional ownEmails, optional onlyFrom)
-clasp run configure -p '["assistant@gmail.com", "main@gmail.com"]'
+npx clasp run configure -p '["assistant@gmail.com", "main@gmail.com"]'
 
 # Dry-run classification against recent emails (logs only, sends nothing)
-clasp run test
-clasp logs
+npx clasp run test
+npx clasp logs
 
 # Start the 5-minute forwarding trigger
-clasp run install
+npx clasp run install
 ```
 
 Then paste the [assistant prompt](#assistant-prompt) into your assistant. Porter is live.
@@ -312,10 +316,10 @@ Set the properties in the Apps Script editor (**Project Settings → Script Prop
 
 ```sh
 # Destination only
-clasp run configure -p '["assistant@gmail.com"]'
+npx clasp run configure -p '["assistant@gmail.com"]'
 
 # Destination, an extra own address, and a sender allowlist
-clasp run configure -p '["assistant@gmail.com", "me@work.example", "school.example,bank.example"]'
+npx clasp run configure -p '["assistant@gmail.com", "me@work.example", "school.example,bank.example"]'
 ```
 
 > [!NOTE]
@@ -372,10 +376,10 @@ Patterns run on lowercased text with accents and punctuation stripped.
 
 Common tasks:
 
-- **Read the logs:** `clasp logs`, or **Executions** in the Apps Script editor.
-- **Dry run:** `clasp run test` logs `FORWARD` or `BLOCK (reason)` for mail from the last 14 days and sends nothing.
-- **Update the live script:** `npm test && clasp push`. A push replaces the script the trigger already runs, so push finished code only.
-- **Pause or remove Porter:** `clasp run uninstall` removes the trigger and keeps your Script Properties. `clasp run install` starts it again.
+- **Read the logs:** `npx clasp logs`, or **Executions** in the Apps Script editor.
+- **Dry run:** `npx clasp run test` logs `FORWARD` or `BLOCK (reason)` for mail from the last 14 days and sends nothing.
+- **Update the live script:** `npm run push`. It runs the tests, then `clasp push`. A push replaces the script the trigger already runs, so push finished code only.
+- **Pause or remove Porter:** `npx clasp run uninstall` removes the trigger and keeps your Script Properties. `npx clasp run install` starts it again.
 
 > [!CAUTION]
 > `install` resets the cursor to the current time. Mail that arrived while Porter was paused is not forwarded.
@@ -385,15 +389,15 @@ Common tasks:
 | Symptom | Fix |
 | --- | --- |
 | `Missing DEST_EMAIL in Script Properties` | Run `configure` ([step 3.3](#33-configure-and-install)) or set `DEST_EMAIL` in **Project Settings**. |
-| `Run install() first` | Run `clasp run install`. |
+| `Run install() first` | Run `npx clasp run install`. |
 | `clasp create` fails | Turn on the user-level Apps Script API ([step 2.3](#23-turn-on-the-apps-script-api-for-your-user)). |
-| `clasp run` fails with `Unable to run script function. Please make sure you have permission` | clasp is not logged in with your Desktop client, or the login is missing the `appsscript.json` scopes. `clasp show-authorized-user` has to show `(user-provided)` and a client ID that starts with your project number. If it does not, log in again as in [step 2.4](#24-log-clasp-in-with-the-desktop-client). |
+| `clasp run` fails with `Unable to run script function. Please make sure you have permission` | clasp is not logged in with your Desktop client, or the login is missing the `appsscript.json` scopes. `npx clasp show-authorized-user` has to show `(user-provided)` and a client ID that starts with your project number. If it does not, log in again as in [step 2.4](#24-log-clasp-in-with-the-desktop-client). |
 | **This app is blocked** on the consent screen | `clasp login` ran without `--creds`, so it used clasp's shared client, which Google does not allow to request Gmail access. Log in with your own client JSON ([step 2.4](#24-log-clasp-in-with-the-desktop-client)). |
-| `clasp run` or `clasp logs` fails for another reason | Check that `projectId` is set in `.clasp.json`, the Cloud project is attached ([step 2.6](#26-attach-the-cloud-project-to-the-script)), and `clasp deploy` has created the API executable deployment ([step 3.1](#31-push-and-deploy)). |
-| `Gmail API 403: Quota exceeded … Units per minute per user` | A burst of Gmail API reads, for example `clasp run test` right after a trigger run. Wait a minute and run it again. The trigger retries by itself. |
+| `clasp run` or `npx clasp logs` fails for another reason | Check that `projectId` is set in `.clasp.json`, the Cloud project is attached ([step 2.6](#26-attach-the-cloud-project-to-the-script)), and `clasp deploy` has created the API executable deployment ([step 3.1](#31-push-and-deploy)). |
+| `Gmail API 403: Quota exceeded … Units per minute per user` | A burst of Gmail API reads, for example `npx clasp run test` right after a trigger run. Wait a minute and run it again. The trigger retries by itself. |
 | The trigger cannot use Gmail | Run `test` once in the Apps Script editor and accept the authorization dialog ([step 3.2](#32-authorize-gmail-access-in-the-browser)). |
 | A new scope in `appsscript.json` has no effect | Log in again with `--use-project-scopes` and accept the new scope. The personal-mode client has no separate consent screen to edit. |
-| A message was not forwarded | Run `clasp run test` to see its verdict, and look for the `agent/blocked` label on its thread. |
+| A message was not forwarded | Run `npx clasp run test` to see its verdict, and look for the `agent/blocked` label on its thread. |
 
 ## Development
 
@@ -419,7 +423,7 @@ GitHub Actions runs the same command on every push and pull request. It never pu
 
 1. Add a failing case to [test/classify.test.js](test/classify.test.js).
 2. Change the pattern in [code.js](code.js). Keep subject-only rules from blocking receipts, and leave tracking, postal, order, and promo codes alone.
-3. Run `npm test`, then `clasp push`.
+3. Run `npm run push`.
 
 > [!WARNING]
 > `.claspignore` uploads every `.js` file outside `test/`. Any other `.js` file in the repo becomes part of the live script.
