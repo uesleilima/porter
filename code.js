@@ -338,7 +338,9 @@ function forward(msg, dest) {
   const html = htmlBody.length <= 200000 && /<\/?[a-z]/i.test(htmlBody) ? htmlBody : '';
   const messageId = angleId(msg.getHeader('Message-ID') || msg.getHeader('Message-Id'));
   const references = referenceIds(msg.getHeader('References'), messageId).join(' ');
-  const emlBytes = Utilities.newBlob(msg.getRawContent(), 'message/rfc822', 'original.eml').getBytes();
+  const emlBytes = typeof msg.getRawBytes === 'function'
+    ? msg.getRawBytes()
+    : Utilities.newBlob(msg.getRawContent(), 'message/rfc822', 'original.eml').getBytes();
   const raw = buildForwardMime({
     to,
     subject: subject || '(no subject)',
@@ -384,15 +386,188 @@ function install() {
   getConfig(); // fail fast if DEST_EMAIL is not configured
   const props = PropertiesService.getScriptProperties();
   Object.keys(props.getProperties()).forEach((key) => {
-    if (key === 'start' || key === 'last' || key.startsWith('m_')) {
+    if (key === 'start' || key === 'last' || key === 'scanned' || key === 'scan_after'
+      || key === 'scan_began' || key === 'page' || key.startsWith('m_') || key.startsWith('f_')) {
       props.deleteProperty(key);
     }
   });
-  props.setProperty('start', String(Date.now()));
+  const now = Date.now();
+  props.setProperty('start', String(now));
+  props.setProperty('scanned', String(now));
   ScriptApp.getProjectTriggers()
     .filter((t) => t.getHandlerFunction() === 'run')
     .forEach((t) => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('run').timeBased().everyMinutes(5).create();
+}
+
+// Reads go through the Gmail API. GmailApp.search of the same day, every 5 minutes,
+// burns the Apps Script Gmail quota and then the trigger cannot run until the next day.
+function gmailApi(path, options) {
+  const response = UrlFetchApp.fetch('https://gmail.googleapis.com/gmail/v1/users/me' + path, Object.assign({
+    method: 'get',
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true,
+  }, options || {}));
+  const code = response.getResponseCode();
+  const text = response.getContentText() || '';
+  if (code >= 200 && code < 300) return text ? JSON.parse(text) : {};
+  const err = new Error('Gmail API ' + code + ': ' + text.slice(0, 300));
+  err.code = code;
+  throw err;
+}
+
+function decodeWebSafe(data) {
+  const raw = String(data || '').replace(/\s/g, '');
+  if (!raw) return [];
+  const pad = raw.length % 4 ? '='.repeat(4 - (raw.length % 4)) : '';
+  return Utilities.base64Decode(raw.replace(/-/g, '+').replace(/_/g, '/') + pad);
+}
+
+function listMessages(q, pageToken, maxResults) {
+  let path = '/messages?maxResults=' + maxResults + '&q=' + encodeURIComponent(q);
+  if (pageToken) path += '&pageToken=' + encodeURIComponent(pageToken);
+  try {
+    return gmailApi(path);
+  } catch (e) {
+    if (pageToken && e.code === 400) return null;
+    throw e;
+  }
+}
+
+function headerMap(payload) {
+  const headers = {};
+  ((payload && payload.headers) || []).forEach((header) => {
+    const name = String(header.name || '').toLowerCase();
+    if (!headers[name]) headers[name] = header.value || '';
+  });
+  return headers;
+}
+
+function partBytes(messageId, body) {
+  if (!body) return [];
+  if (body.data) return decodeWebSafe(body.data);
+  if (!body.attachmentId || body.size > 200000) return [];
+  const att = gmailApi('/messages/' + messageId + '/attachments/' + encodeURIComponent(body.attachmentId));
+  return decodeWebSafe(att.data);
+}
+
+function collectText(messageId, part, out) {
+  if (!part) return;
+  const type = String(part.mimeType || '').toLowerCase();
+  if ((type === 'text/plain' || type === 'text/html') && part.body) {
+    const text = Utilities.newBlob(partBytes(messageId, part.body)).getDataAsString('UTF-8');
+    if (text) {
+      if (type === 'text/plain') out.plain = out.plain ? out.plain + '\n' + text : text;
+      else out.html = out.html ? out.html + text : text;
+    }
+  }
+  (part.parts || []).forEach((child) => collectText(messageId, child, out));
+}
+
+function asMessage(id, meta) {
+  let bytes;
+  return {
+    getFrom: () => meta.from,
+    getSubject: () => meta.subject,
+    getPlainBody: () => meta.plain,
+    getBody: () => meta.html,
+    getHeader: (name) => meta.headers[String(name || '').toLowerCase()] || '',
+    getRawBytes: () => {
+      if (!bytes) bytes = decodeWebSafe(gmailApi('/messages/' + id + '?format=raw').raw);
+      return bytes;
+    },
+    getThread: () => ({ getId: () => meta.threadId }),
+  };
+}
+
+// Auth and quota failures must not count as a bad message, or the backlog gets skipped.
+function isRetryStop(err) {
+  const code = err && err.code;
+  if (code === 401 || code === 403 || code === 429 || code === 500 || code === 503) return true;
+  const text = String((err && err.message) || err);
+  return /permissions are not sufficient|Authorization is required|too many times|Login Required|Invalid Credentials/.test(text);
+}
+
+function blockedLabelId(props) {
+  const cached = props.getProperty('label_blocked');
+  if (cached) return cached;
+  const found = (gmailApi('/labels').labels || []).find((label) => label.name === 'agent/blocked');
+  const created = found || gmailApi('/labels', {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      name: 'agent/blocked',
+      labelListVisibility: 'labelShow',
+      messageListVisibility: 'show',
+    }),
+  });
+  props.setProperty('label_blocked', created.id);
+  return created.id;
+}
+
+function markBlocked(props, threadId) {
+  const id = blockedLabelId(props);
+  try {
+    gmailApi('/threads/' + threadId + '/modify', {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ addLabelIds: [id] }),
+    });
+  } catch (e) {
+    if (e.code === 400 || e.code === 404) props.deleteProperty('label_blocked');
+    throw e;
+  }
+}
+
+function handleMessage(id, cfg, props, since, now) {
+  const key = 'm_' + id;
+  if (props.getProperty(key)) return 'skip';
+  let full;
+  try {
+    full = gmailApi('/messages/' + id + '?format=full');
+  } catch (e) {
+    if (e.code === 404) {
+      props.setProperty(key, String(now));
+      return 'gone';
+    }
+    throw e;
+  }
+  const headers = headerMap(full.payload);
+  const bodies = { plain: '', html: '' };
+  collectText(id, full.payload, bodies);
+  const from = headers.from || '';
+  const draft = (full.labelIds || []).includes('DRAFT');
+  if ((Number(full.internalDate) || 0) < since || draft || inList(address(from), cfg.own)) {
+    props.setProperty(key, String(now));
+    return 'ignore';
+  }
+  const msg = asMessage(id, {
+    from,
+    subject: headers.subject || '',
+    plain: bodies.plain,
+    html: bodies.html,
+    headers,
+    threadId: full.threadId,
+  });
+  try {
+    if (verdict(msg, cfg)) markBlocked(props, full.threadId);
+    else forward(msg, cfg.dest);
+    props.setProperty(key, String(now));
+    props.deleteProperty('f_' + id);
+    return 'ok';
+  } catch (e) {
+    if (isRetryStop(e)) throw e;
+    const attempts = Number(props.getProperty('f_' + id) || 0) + 1;
+    console.error(id, e);
+    if (attempts >= 5) {
+      props.setProperty(key, String(now));
+      props.deleteProperty('f_' + id);
+      console.error('stopped retrying ' + id);
+      return 'giveup';
+    }
+    props.setProperty('f_' + id, String(attempts));
+    return 'fail';
+  }
 }
 
 function run() {
@@ -404,28 +579,51 @@ function run() {
     const now = Date.now();
     const start = Number(props.getProperty('start'));
     if (!start) throw new Error('Run install() first');
-    const cutoff = Math.max(start, now - 2 * DAY);
-    const since = Math.max(Number(props.getProperty('last')) || start, now - DAY) - DAY / 24;
-    const blocked = GmailApp.getUserLabelByName('agent/blocked')
-      || GmailApp.createLabel('agent/blocked');
-    let failed = false;
 
-    for (const thread of GmailApp.search(`after:${Math.floor(since / 1000)}`, 0, 100)) {
-      for (const msg of thread.getMessages()) {
-        const key = 'm_' + msg.getId();
-        if (msg.getDate().getTime() < cutoff || props.getProperty(key)) continue;
-        if (msg.isDraft() || inList(address(msg.getFrom()), cfg.own)) continue;
-        try {
-          if (verdict(msg, cfg)) thread.addLabel(blocked);
-          else forward(msg, cfg.dest);
-          props.setProperty(key, String(now));
-        } catch (e) {
-          failed = true; // when in doubt, do not forward; retry on the next run
-          console.error(msg.getId(), e);
+    let scanAfter = props.getProperty('scan_after');
+    let token = props.getProperty('page') || '';
+    if (!scanAfter) {
+      const scanned = Number(props.getProperty('scanned'));
+      const outage = Date.parse('2026-12-14T16:20:00Z');
+      const floor = scanned
+        ? Math.max(start, scanned - 10 * 60 * 1000)
+        : Math.max(outage, now - 7 * DAY);
+      scanAfter = String(floor);
+      props.setProperty('scan_after', scanAfter);
+      props.setProperty('scan_began', String(now));
+      token = '';
+    }
+
+    const page = listMessages('after:' + Math.floor(Number(scanAfter) / 1000), token, 100);
+    if (!page) {
+      props.deleteProperty('page');
+      props.deleteProperty('scan_after');
+      props.deleteProperty('scan_began');
+    } else {
+      let retry = false;
+      let worked = 0;
+      let handled = 0;
+      (page.messages || []).some((item) => {
+        if (worked >= 12) return true;
+        const result = handleMessage(item.id, cfg, props, Number(scanAfter), now);
+        if (result === 'ok') handled++;
+        if (result === 'fail') retry = true;
+        if (result !== 'skip') worked++;
+        return retry;
+      });
+      if (handled) console.log('forwarded or blocked ' + handled);
+      // A full batch stops mid-page. The next run skips what is already marked.
+      if (!retry && worked < 12) {
+        if (page.nextPageToken) props.setProperty('page', page.nextPageToken);
+        else {
+          const began = Number(props.getProperty('scan_began')) || now;
+          props.deleteProperty('page');
+          props.deleteProperty('scan_after');
+          props.deleteProperty('scan_began');
+          props.setProperty('scanned', String(began));
         }
       }
     }
-    if (!failed) props.setProperty('last', String(now));
 
     Object.entries(props.getProperties()).forEach(([key, at]) => {
       if (key.startsWith('m_') && now - Number(at) > 3 * DAY) props.deleteProperty(key);
