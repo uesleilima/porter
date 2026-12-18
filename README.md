@@ -232,7 +232,15 @@ clasp push --force
 
 # API executable deployment used by clasp run
 clasp deploy -d "execution api"
+```
 
+The first `clasp push` needs `--force` because the manifest in this repo replaces the empty manifest created with the script. A later manifest change needs `--force` again when the shell cannot ask for confirmation.
+
+Open `https://script.google.com/home/projects/SCRIPT_ID/edit`. In the function list, choose `test` and click **Run**. Google opens an authorization dialog for this script. Review the permissions and allow them as `main@gmail.com`. That dialog is how the script receives access to Gmail. The clasp login in step 4 authorizes the CLI. `clasp run` and the 5-minute trigger can use Gmail only after this dialog is accepted.
+
+This first **Run** can stop with `Missing DEST_EMAIL`. The permission grant is already saved. Set the destination and install the trigger:
+
+```sh
 # Save Script Properties (destEmail, optional ownEmails, optional onlyFrom)
 clasp run configure -p '["assistant@gmail.com", "main@gmail.com"]'
 
@@ -244,8 +252,6 @@ clasp logs
 # Activate the 5-minute forwarding trigger
 clasp run install
 ```
-
-The first `clasp push` needs `--force` because the manifest in this repo replaces the empty manifest created with the script. A later manifest change needs `--force` again when the shell cannot ask for confirmation.
 
 ## Notes
 
