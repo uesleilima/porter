@@ -314,10 +314,11 @@ Email addresses live in Apps Script **Script Properties**, not in `code.js`, so 
 | `OWN_EMAILS` | No | Comma-separated own addresses or domains to skip, for loop prevention. The script owner and `DEST_EMAIL` are always included. |
 | `ONLY_FROM` | No | Comma-separated allowlist of sender addresses or domains. When empty, every sender that is not blocked passes. |
 | `SKIP_LABELS` | No | Comma-separated Gmail categories (`promotions`, `social`, `updates`, `forums`) or label ids (`Label_12`, `IMPORTANT`) whose mail Porter leaves alone. Skipped mail is neither forwarded nor labeled. |
+| `KEEP_SENT` | No | `true` keeps each forward's Sent copy in the original thread on the main account. When unset, Porter deletes the Sent copy, so the main inbox shows only the original. |
 
 A domain entry such as `example.com` matches `someone@example.com` and subdomains such as `someone@mail.example.com`.
 
-Set the properties in the Apps Script editor (**Project Settings → Script Properties**) or with `configure(destEmail, ownEmails?, onlyFrom?, skipLabels?)`:
+Set the properties in the Apps Script editor (**Project Settings → Script Properties**) or with `configure(destEmail, ownEmails?, onlyFrom?, skipLabels?, keepSent?)`:
 
 ```sh
 # Destination only
@@ -328,10 +329,13 @@ npx clasp run configure -p '["assistant@gmail.com", "me@work.example", "school.e
 
 # Keep newsletters and social notifications out of the assistant mailbox
 npx clasp run configure -p '["assistant@gmail.com", "", "", "promotions,social"]'
+
+# Keep the Sent copy of each forward in the main account's threads
+npx clasp run configure -p '["assistant@gmail.com", "", "", null, true]'
 ```
 
 > [!NOTE]
-> An omitted or empty `ownEmails` or `onlyFrom` clears that property. An omitted `skipLabels` keeps the current value, and an empty one clears it.
+> An omitted or empty `ownEmails` or `onlyFrom` clears that property. An omitted `skipLabels` or `keepSent` keeps the current value. An empty `skipLabels` or a `false` `keepSent` clears it.
 
 User label ids are listed by the Gmail API (`users.labels.list`). Label names are not accepted, because a name can change.
 
@@ -389,6 +393,7 @@ Patterns run on lowercased text with accents and punctuation stripped.
 | Retries | A failed message is retried on later runs, up to 5 times in all, then labeled `agent/failed` and skipped. Other queued mail keeps flowing meanwhile. Auth, quota, and server errors (401, 403, 429, 500, 502, 503, 504) stop the run without counting as a failure. |
 | History gaps | Gmail keeps history for about a week. If Porter was off for longer, it moves to the current history id and searches for the mail it missed since its last sync, 500 messages per run, until the search is done. |
 | Large messages | HTML bodies over 200,000 characters are forwarded as plain text, capped at 50,000 characters. Messages over 15 MB are forwarded without `original.eml`, with a note in the origin block, so the forward stays under Gmail's 25 MB limit. |
+| Sent copies | Each forward is sent from the main account into the original thread, then its Sent copy is permanently deleted, so the main inbox shows only the original. If the delete fails, the failure is logged and the forward is not resent. Set `KEEP_SENT` to `true` to keep the Sent copies. |
 | Blocked mail | The message gets the `agent/blocked` label and stays in the main inbox. Nothing is sent. |
 | Releasing blocked mail | Add the `agent/forward` label to the thread. On the next run Porter forwards its `agent/blocked` and `agent/failed` messages, removes those labels, and removes `agent/forward`. A thread with nothing held forwards its newest incoming message instead, which also works for `SKIP_LABELS` mail. If the release fails partway, the retry finishes the same messages. |
 

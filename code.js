@@ -11,13 +11,15 @@
  *   OWN_EMAILS  (optional) comma-separated own addresses/domains to skip (auto-includes owner + DEST_EMAIL)
  *   ONLY_FROM   (optional) comma-separated allowlist of sender emails/domains
  *   SKIP_LABELS (optional) comma-separated Gmail categories or label ids to leave alone (promotions, social, Label_12)
+ *   KEEP_SENT   (optional) true keeps each forward's Sent copy in the original thread (default: deleted)
  *
  * Each approved email keeps the original HTML layout when the message has one,
  * starts with a short block naming the original sender, recipients, and date,
  * and arrives with the raw message attached as original.eml
  * (From, Message-ID, and attachments preserved). The forward also copies
  * In-Reply-To and References from the original, and is sent into that same
- * thread, so a later reply chains back to this conversation.
+ * thread, so a later reply chains back to this conversation. Unless KEEP_SENT
+ * is true, the Sent copy is then deleted, so the main inbox shows only the original.
  *
  * Labels on the main account: agent/blocked (held back), agent/failed (gave up
  * after retries). Put agent/forward on a thread to forward its held message anyway.
@@ -194,11 +196,12 @@ function getConfig() {
   ])];
   const onlyFrom = parseList(props.ONLY_FROM);
   const skipLabels = parseLabels(props.SKIP_LABELS);
-  return { dest, own, onlyFrom, skipLabels };
+  const keepSent = /^(true|yes|1)$/i.test(String(props.KEEP_SENT || '').trim());
+  return { dest, own, onlyFrom, skipLabels, keepSent };
 }
 
 /** Saves email forwarding settings to Script Properties. */
-function configure(destEmail, ownEmails = '', onlyFrom = '', skipLabels) {
+function configure(destEmail, ownEmails = '', onlyFrom = '', skipLabels, keepSent) {
   const dest = String(destEmail || '').trim();
   if (!dest) throw new Error('destEmail is required');
   const props = PropertiesService.getScriptProperties();
@@ -212,6 +215,7 @@ function configure(destEmail, ownEmails = '', onlyFrom = '', skipLabels) {
   setOrClear('OWN_EMAILS', ownEmails);
   setOrClear('ONLY_FROM', onlyFrom);
   setOrClear('SKIP_LABELS', skipLabels);
+  setOrClear('KEEP_SENT', keepSent === false ? '' : keepSent);
   return getConfig();
 }
 
@@ -408,6 +412,20 @@ function sendRaw(raw, threadId) {
     err.code = code;
     throw err;
   }
+  const text = response.getContentText() || '';
+  return text ? JSON.parse(text) : {};
+}
+
+// The forward goes out from the main account, so Gmail files a Sent copy in the original thread.
+// Unless KEEP_SENT is set, delete it so the main inbox shows only the original. A failure is logged and not retried:
+// a retry would forward the mail a second time.
+function dropSentCopy(id) {
+  if (!id) return;
+  try {
+    gmailApi('/messages/' + encodeURIComponent(id), { method: 'delete' });
+  } catch (e) {
+    console.log('Could not delete the sent copy ' + id + ': ' + e.message);
+  }
 }
 
 // Who wrote the mail, at the top of the forward, so the assistant does not have to open original.eml.
@@ -436,7 +454,7 @@ function withOrigin(html, lines) {
   return /<body\b[^>]*>/i.test(html) ? html.replace(/<body\b[^>]*>/i, (tag) => tag + block) : block + html;
 }
 
-function forward(msg, dest, size) {
+function forward(msg, dest, size, keepSent) {
   const to = String(dest || '').replace(/[\r\n]/g, '').trim();
   if (!to) throw new Error('Missing destination');
   const subject = String(msg.getSubject() || '').slice(0, 250);
@@ -465,7 +483,8 @@ function forward(msg, dest, size) {
     emlBytes,
   });
   const threadId = messageId && subject ? String(msg.getThread().getId() || '') : '';
-  sendRaw(raw, threadId);
+  const sent = sendRaw(raw, threadId);
+  if (!keepSent) dropSentCopy(sent.id);
 }
 
 function test() {
@@ -740,7 +759,7 @@ function handleMessage(id, cfg, props) {
     if (reason) {
       labelMessage(props, id, LABELS.blocked);
       console.log(`BLOCK (${reason}) | ${msg.getFrom()} | ${msg.getSubject()}`);
-    } else forward(msg, cfg.dest, full.sizeEstimate);
+    } else forward(msg, cfg.dest, full.sizeEstimate, cfg.keepSent);
   }, () => done(props, id), () => labelMessage(props, id, LABELS.failed));
 }
 
@@ -783,7 +802,7 @@ function releaseThread(threadId, cfg, props) {
       }
       if (full) {
         const msg = toMessage(id, full);
-        if (!inList(address(msg.getFrom()), cfg.own)) forward(msg, cfg.dest, full.sizeEstimate);
+        if (!inList(address(msg.getFrom()), cfg.own)) forward(msg, cfg.dest, full.sizeEstimate, cfg.keepSent);
         const remove = (full.labelIds || []).filter((l) => held.includes(l));
         if (remove.length) gmailPost('/messages/' + id + '/modify', { removeLabelIds: remove });
         console.log(`RELEASE | ${msg.getFrom()} | ${msg.getSubject()}`);

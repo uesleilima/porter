@@ -44,7 +44,7 @@ const reply = (code, body = {}) => ({
  * `pages` maps a search page token to message ids, for test() and resync.
  */
 function setup({
-  messages = [], history, pages, labels = [], props = {}, send, full, locked = false,
+  messages = [], history, pages, labels = [], props = {}, send, remove, full, locked = false,
   ownerEmail = 'main@gmail.com', historyId = '200',
 } = {}) {
   const byId = Object.fromEntries(messages.map((m) => [m.id, m]));
@@ -56,7 +56,7 @@ function setup({
     synced: String(Date.now() - 5 * MIN),
     ...props,
   });
-  const gmail = { calls: [], sent: [], modified: [], threadsModified: [], labels: [...labels] };
+  const gmail = { calls: [], sent: [], deleted: [], modified: [], threadsModified: [], labels: [...labels] };
   const triggers = [];
   const nextToken = (map, token) => {
     const tokens = Object.keys(map);
@@ -116,6 +116,11 @@ function setup({
       const payload = JSON.parse(options.payload);
       const response = send ? send(payload, gmail.sent.length) : reply(200, { id: 'sent' });
       gmail.sent.push({ ...payload, mime: Buffer.from(payload.raw, 'base64url').toString('utf8'), code: response.getResponseCode() });
+      return response;
+    }
+    if (method === 'DELETE' && (m = path.match(/^\/messages\/([^/?]+)$/))) {
+      const response = remove ? remove(m[1]) : reply(204, '');
+      gmail.deleted.push(m[1]);
       return response;
     }
     throw new Error('Unexpected request ' + method + ' ' + path);
@@ -181,6 +186,16 @@ test('configure saves SKIP_LABELS as Gmail label ids', () => {
   const cfg = code.configure('assistant@example.com', '', '', 'Promotions, label_12, category_social, IMPORTANT');
   assert.equal(props.SKIP_LABELS, 'Promotions, label_12, category_social, IMPORTANT');
   assert.deepEqual([...cfg.skipLabels], ['CATEGORY_PROMOTIONS', 'Label_12', 'CATEGORY_SOCIAL', 'IMPORTANT']);
+});
+
+test('configure saves KEEP_SENT, keeps it when omitted, and clears it with false', () => {
+  const { code, props } = setup();
+  assert.equal(code.getConfig().keepSent, false);
+  assert.equal(code.configure('assistant@example.com', '', '', undefined, true).keepSent, true);
+  assert.equal(props.KEEP_SENT, 'true');
+  assert.equal(code.configure('assistant@example.com').keepSent, true);
+  assert.equal(code.configure('assistant@example.com', '', '', undefined, false).keepSent, false);
+  assert.equal(props.KEEP_SENT, undefined);
 });
 
 test('getConfig requires DEST_EMAIL and tolerates a missing owner email', () => {
@@ -379,6 +394,26 @@ test('run forwards an approved message into its thread with reply headers, origi
   ].join('\n'));
   assert.match(textOf(sent.mime, 'text/html'), /^<html><body><div [^>]+>---------- Forwarded by Porter ----------<br>From: Shop &lt;billing@example\.com&gt;<br>.*<\/div><p>Amount/);
   assert.equal(gmail.modified.length, 0);
+  assert.deepEqual(gmail.deleted, ['sent']);
+});
+
+test('run keeps the sent copy when KEEP_SENT is true', () => {
+  const { code, gmail } = setup({ messages: [message('a')], props: { KEEP_SENT: 'TRUE' } });
+  code.run();
+  assert.equal(sentOnly(gmail).length, 1);
+  assert.deepEqual(gmail.deleted, []);
+});
+
+test('run keeps a forward handled when its sent copy cannot be deleted', () => {
+  const { code, props, gmail } = setup({
+    messages: [message('a')],
+    remove: () => reply(500, 'Backend Error'),
+  });
+  code.run();
+  code.run();
+  assert.equal(gmail.sent.length, 1);
+  assert.deepEqual(gmail.deleted, ['sent']);
+  assert.equal(props.f_a, undefined);
 });
 
 test('run leaves out original.eml for a message too big to forward whole', () => {
