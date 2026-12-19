@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/uesleilima/porter/actions/workflows/test.yml"><img src="https://github.com/uesleilima/porter/actions/workflows/test.yml/badge.svg" alt="test" /></a>
+  <a href="https://github.com/uesleilima/porter/actions/workflows/deploy.yml"><img src="https://github.com/uesleilima/porter/actions/workflows/deploy.yml/badge.svg" alt="deploy" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue.svg" alt="License: Apache 2.0" /></a>
   <a href="https://developers.google.com/apps-script"><img src="https://img.shields.io/badge/Google_Apps_Script-V8-4285F4?logo=google&logoColor=white" alt="Google Apps Script V8" /></a>
 </p>
@@ -433,13 +434,34 @@ Upgrading from a version that tracked mail by time needs no `install`. After `np
 | [test/load.js](test/load.js) | Loads `code.js` into a Node `vm` with stand-ins for Apps Script services. No test sends mail or calls Google. |
 | [.clasp.json.example](.clasp.json.example) | Shape of the local `.clasp.json` (`scriptId`, `projectId`). |
 | [.claspignore](.claspignore) | Keeps tests and tooling out of `clasp push`. |
+| [.github/workflows/](.github/workflows) | `test.yml` runs `npm test` on every push and pull request. `deploy.yml` pushes to Apps Script on every push to `main`. See [Deploying from GitHub](#deploying-from-github). |
 | [.github/dependabot.yml](.github/dependabot.yml) | Monthly update PRs for GitHub Actions and the pinned clasp. |
 
 ```sh
 npm test
 ```
 
-GitHub Actions runs the same command on every push and pull request. It never pushes to Apps Script.
+GitHub Actions runs the same command on every push and pull request ([test.yml](.github/workflows/test.yml)).
+
+### Deploying from GitHub
+
+[deploy.yml](.github/workflows/deploy.yml) runs `npm run push -- --force` on every push to `main`, and on manual dispatch. This updates the head code that the trigger runs. It does not run `clasp deploy` or `clasp run`.
+
+The job uses the `personal` GitHub environment. That environment only accepts `main`, and a reviewer has to approve each run. It has two secrets:
+
+| Secret | Value |
+| --- | --- |
+| `CLASPRC_JSON` | The contents of `~/.clasprc.json` after [step 2.4](#24-log-clasp-in-with-the-desktop-client). It must be the `(user-provided)` Desktop client login. The Apps Script API does not accept service accounts. |
+| `SCRIPT_ID` | `scriptId` from `.clasp.json`. |
+
+Create the environment in **Settings → Environments**, then set the secrets:
+
+```sh
+gh secret set CLASPRC_JSON --env personal < ~/.clasprc.json
+gh secret set SCRIPT_ID --env personal --body "SCRIPT_ID"
+```
+
+The secret holds a refresh token for your Google Account. A new `clasp login` or `clasp logout`, a password change, or revoking access in your Google Account can invalidate it. Google also expires refresh tokens after 7 days for an External OAuth app in **Testing**. When the deploy fails with `invalid_grant`, log in again (step 2.4) and set `CLASPRC_JSON` again.
 
 ### Changing a filter rule
 

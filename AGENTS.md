@@ -26,4 +26,6 @@ Patterns run on lowercased text with accents and punctuation stripped. Keep subj
 
 `npm test` is the local and CI check. `npm run push` runs it before `clasp push`; use it instead of a bare `clasp push`. Do not push, `clasp deploy`, or `clasp run` unless asked. A push updates the script the trigger already runs.
 
+`.github/workflows/deploy.yml` runs `npm run push -- --force` on every push to `main`, in the `personal` GitHub environment. That environment allows only `main` and needs reviewer approval, and it holds the `CLASPRC_JSON` and `SCRIPT_ID` secrets. Pushing to `main` therefore deploys once the run is approved. Run `gh` against this repo as the `uesleilima` account.
+
 Never commit `.clasp.json`, `.clasprc.json`, or `client_secret*.json`. Adding an OAuth scope requires a new clasp login with `--use-project-scopes`.
