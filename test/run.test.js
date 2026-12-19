@@ -394,26 +394,52 @@ test('run forwards an approved message into its thread with reply headers, origi
   ].join('\n'));
   assert.match(textOf(sent.mime, 'text/html'), /^<html><body><div [^>]+>---------- Forwarded by Porter ----------<br>From: Shop &lt;billing@example\.com&gt;<br>.*<\/div><p>Amount/);
   assert.equal(gmail.modified.length, 0);
-  assert.deepEqual(gmail.deleted, ['sent']);
 });
 
-test('run keeps the sent copy when KEEP_SENT is true', () => {
-  const { code, gmail } = setup({ messages: [message('a')], props: { KEEP_SENT: 'TRUE' } });
+test('run deletes the sent copy of a forward on the next run, not right after sending', () => {
+  const { code, props, gmail } = setup({ messages: [message('a')] });
   code.run();
-  assert.equal(sentOnly(gmail).length, 1);
   assert.deepEqual(gmail.deleted, []);
-});
-
-test('run keeps a forward handled when its sent copy cannot be deleted', () => {
-  const { code, props, gmail } = setup({
-    messages: [message('a')],
-    remove: () => reply(500, 'Backend Error'),
-  });
-  code.run();
+  assert.equal(props.d_sent, '0');
   code.run();
   assert.equal(gmail.sent.length, 1);
   assert.deepEqual(gmail.deleted, ['sent']);
-  assert.equal(props.f_a, undefined);
+  assert.equal(props.d_sent, undefined);
+});
+
+test('run keeps the sent copy when KEEP_SENT is true', () => {
+  const { code, props, gmail } = setup({ messages: [message('a')], props: { KEEP_SENT: 'TRUE' } });
+  code.run();
+  code.run();
+  assert.equal(sentOnly(gmail).length, 1);
+  assert.deepEqual(gmail.deleted, []);
+  assert.equal(props.d_sent, undefined);
+});
+
+test('run retries a failed sent-copy delete without resending, gives up after 5 tries, and forgets a gone copy', () => {
+  const { code, props, gmail } = setup({
+    props: { d_x: '0', d_gone: '0' },
+    remove: (id) => (id === 'gone' ? reply(404, 'Not Found') : reply(500, 'Backend Error')),
+  });
+  code.run();
+  assert.equal(props.d_x, '1');
+  assert.equal(props.d_gone, undefined);
+  for (let i = 0; i < 4; i++) code.run();
+  assert.deepEqual(gmail.deleted, ['x', 'gone', 'x', 'x', 'x', 'x']);
+  assert.equal(props.d_x, undefined);
+  assert.equal(gmail.sent.length, 0);
+});
+
+test('run stops deleting sent copies on a quota error and keeps forwarding', () => {
+  const { code, props, gmail } = setup({
+    messages: [message('a')],
+    props: { d_x: '0', d_y: '0' },
+    remove: () => reply(429, 'Rate Limit Exceeded'),
+  });
+  code.run();
+  assert.deepEqual(gmail.deleted, ['x']);
+  assert.equal(props.d_y, '0');
+  assert.equal(sentOnly(gmail).length, 1);
 });
 
 test('run leaves out original.eml for a message too big to forward whole', () => {

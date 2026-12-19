@@ -19,7 +19,7 @@
  * (From, Message-ID, and attachments preserved). The forward also copies
  * In-Reply-To and References from the original, and is sent into that same
  * thread, so a later reply chains back to this conversation. Unless KEEP_SENT
- * is true, the Sent copy is then deleted, so the main inbox shows only the original.
+ * is true, the Sent copy is deleted on the next run, so the main inbox shows only the original.
  *
  * Labels on the main account: agent/blocked (held back), agent/failed (gave up
  * after retries). Put agent/forward on a thread to forward its held message anyway.
@@ -417,14 +417,31 @@ function sendRaw(raw, threadId) {
 }
 
 // The forward goes out from the main account, so Gmail files a Sent copy in the original thread.
-// Unless KEEP_SENT is set, delete it so the main inbox shows only the original. A failure is logged and not retried:
-// a retry would forward the mail a second time.
-function dropSentCopy(id) {
-  if (!id) return;
-  try {
-    gmailApi('/messages/' + encodeURIComponent(id), { method: 'delete' });
-  } catch (e) {
-    console.log('Could not delete the sent copy ' + id + ': ' + e.message);
+// Unless KEEP_SENT is set, it is deleted so the main inbox shows only the original. Gmail answers 500
+// to a delete right after the send, so the id is saved as d_<id> and deleted on the next run.
+function queueSentCopy(id) {
+  if (id) PropertiesService.getScriptProperties().setProperty('d_' + id, '0');
+}
+
+// Deletes the Sent copies queued by earlier runs. A copy that still fails after MAX_ATTEMPTS is left alone.
+function dropSentCopies(props) {
+  const keys = Object.keys(props.getProperties()).filter((key) => key.startsWith('d_'));
+  for (const key of keys) {
+    const id = key.slice(2);
+    try {
+      gmailApi('/messages/' + encodeURIComponent(id), { method: 'delete' });
+      props.deleteProperty(key);
+    } catch (e) {
+      if (e.code === 404) {
+        props.deleteProperty(key);
+        continue;
+      }
+      const attempts = Number(props.getProperty(key) || 0) + 1;
+      console.log('Could not delete the sent copy ' + id + ' (attempt ' + attempts + '): ' + e.message);
+      if (attempts >= MAX_ATTEMPTS) props.deleteProperty(key);
+      else props.setProperty(key, String(attempts));
+      if ([401, 403, 429].includes(e.code)) return; // auth or quota: the next run tries again
+    }
   }
 }
 
@@ -484,7 +501,7 @@ function forward(msg, dest, size, keepSent) {
   });
   const threadId = messageId && subject ? String(msg.getThread().getId() || '') : '';
   const sent = sendRaw(raw, threadId);
-  if (!keepSent) dropSentCopy(sent.id);
+  if (!keepSent) queueSentCopy(sent.id);
 }
 
 function test() {
@@ -522,7 +539,8 @@ function test() {
   return lines;
 }
 
-// Run state kept in Script Properties. q_<id> queued, done (recent handled ids), f_<key> failures, r_<threadId> release.
+// Run state kept in Script Properties. q_<id> queued, done (recent handled ids), f_<key> failures, r_<threadId> release,
+// d_<id> Sent copies to delete.
 // LEGACY_KEYS are the time cursor from before the History API.
 const LEGACY_KEYS = ['start', 'last', 'scanned', 'scan_after', 'scan_began', 'page'];
 const STATE_KEYS = [...LEGACY_KEYS, 'history_id', 'history_page', 'synced', 'resync_after', 'resync_page', 'resync_seq', 'done'];
@@ -937,6 +955,7 @@ function run() {
   try {
     const props = PropertiesService.getScriptProperties();
     const now = Date.now();
+    dropSentCopies(props); // before drain, so only copies sent by earlier runs are deleted
     sync(props, cfg, now);
     drain(props, cfg);
     // Older versions kept one m_<id> property per handled message.
