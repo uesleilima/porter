@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Porter forwards approved Gmail to a dedicated assistant mailbox. `code.js` runs on the main account via a 5-minute trigger. It reads new mail from the Gmail History API, forwards approved mail with an origin block and the raw message attached as `original.eml`, and blocks security alerts, OTPs, password resets, and auth links in English, Portuguese, Dutch, German, Spanish, and French.
+Porter forwards approved Gmail to a dedicated assistant mailbox. `porter.js` runs on the main account via a 5-minute trigger. It reads new mail from the Gmail History API, forwards approved mail with an origin block and the raw message attached as `original.eml`, and blocks security alerts, OTPs, password resets, and auth links in English, Portuguese, Dutch, German, Spanish, and French.
 
 ## Layout
 
-- `code.js` is the whole Apps Script project: `classify`, `configure`, `test`, `install`, `uninstall`, and `run`.
-- `test/load.js` loads `code.js` in a Node `vm` with fake Apps Script services (`Utilities`, `PropertiesService`, `UrlFetchApp`, ...). Tests send no mail and call no Google API.
-- `test/classify.test.js` checks `classify()` with table-driven cases. `test/mime.test.js` checks the forward's MIME and header helpers. `test/run.test.js` drives `configure`, `install`, `uninstall`, and `run` against a fake Gmail REST API, including history, resync, and the `agent/forward` release. `test/push.test.js` fails if `clasp push` would upload anything besides `code.js`.
+- `porter.js` is the whole Apps Script project: `classify`, `configure`, `test`, `install`, `uninstall`, and `run`.
+- `test/load.js` loads `porter.js` in a Node `vm` with fake Apps Script services (`Utilities`, `PropertiesService`, `UrlFetchApp`, ...). Tests send no mail and call no Google API.
+- `test/classify.test.js` checks `classify()` with table-driven cases. `test/mime.test.js` checks the forward's MIME and header helpers. `test/run.test.js` drives `configure`, `install`, `uninstall`, and `run` against a fake Gmail REST API, including history, resync, and the `agent/forward` release. `test/push.test.js` fails if `clasp push` would upload anything besides `porter.js`.
 - `appsscript.json` is the manifest (V8, `Europe/Brussels`). `.claspignore` drops `test/**` on push. Any other `.js` file in the repo is uploaded and becomes part of the live script.
 - Addresses live in Script Properties (`DEST_EMAIL`, optional `OWN_EMAILS`, `ONLY_FROM`, `SKIP_LABELS`, `KEEP_SENT`), not in source. Run state lives there too: `history_id`, `q_*` queue, `done` (latest 400 handled ids), `f_*` failure counts, `r_*` releases, `label_*` label ids.
 

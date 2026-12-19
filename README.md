@@ -306,7 +306,7 @@ Then paste the [assistant prompt](#assistant-prompt) into your assistant. Porter
 
 ## Configuration
 
-Email addresses live in Apps Script **Script Properties**, not in `code.js`, so the code can be shared without exposing personal addresses.
+Email addresses live in Apps Script **Script Properties**, not in `porter.js`, so the code can be shared without exposing personal addresses.
 
 | Property | Required | Description |
 | --- | --- | --- |
@@ -380,7 +380,7 @@ Patterns run on lowercased text with accents and punctuation stripped.
 **What still gets through:** receipts and travel mail from `noreply@` senders, postal, tracking, order, promo, and discount codes, and fraud footers such as *"we never ask you to reveal security codes"* when no real code follows.
 
 > [!NOTE]
-> Phrase rules cover **English, Portuguese, Dutch, German, Spanish, and French** only. Sender blocks, auth-like addresses, and reset or verify links apply in every language. To cover another language, add its phrases to `code.js` (see [Changing a filter rule](#changing-a-filter-rule)).
+> Phrase rules cover **English, Portuguese, Dutch, German, Spanish, and French** only. Sender blocks, auth-like addresses, and reset or verify links apply in every language. To cover another language, add its phrases to `porter.js` (see [Changing a filter rule](#changing-a-filter-rule)).
 
 ## Operating Porter
 
@@ -429,14 +429,14 @@ Upgrading from a version that tracked mail by time needs no `install`. After `np
 
 | File | Purpose |
 | --- | --- |
-| [code.js](code.js) | The whole Apps Script project: classifier (`classify`, `verdict`), config (`configure`, `getConfig`), dry run (`test`), trigger management (`install`, `uninstall`), and forwarding loop (`run`). |
+| [porter.js](porter.js) | The whole Apps Script project: classifier (`classify`, `verdict`), config (`configure`, `getConfig`), dry run (`test`), trigger management (`install`, `uninstall`), and forwarding loop (`run`). |
 | [appsscript.json](appsscript.json) | Manifest: V8 runtime, `Europe/Brussels` time zone, Execution API access, and OAuth scopes. Porter does not depend on the time zone, because it tracks new mail by Gmail history id. Change it to your own if you prefer. |
 | [docs/](docs) | Images used by this README. |
 | [test/classify.test.js](test/classify.test.js) | Node tests for `classify()` in English, Portuguese, Dutch, German, Spanish, and French, and for codes hidden in HTML. |
 | [test/mime.test.js](test/mime.test.js) | Tests for the forward's MIME, origin block, header folding, and encoding helpers. |
 | [test/run.test.js](test/run.test.js) | Tests for `configure`, `install`, `uninstall`, and `run` against a fake Gmail API: history sync, resync, queueing, forwarding, labelling, releases, retries, and quota stops. |
-| [test/push.test.js](test/push.test.js) | Fails when `clasp push` would upload any `.js`, `.gs`, or `.html` file besides `code.js`. |
-| [test/load.js](test/load.js) | Loads `code.js` into a Node `vm` with stand-ins for Apps Script services. No test sends mail or calls Google. |
+| [test/push.test.js](test/push.test.js) | Fails when `clasp push` would upload any `.js`, `.gs`, or `.html` file besides `porter.js`. |
+| [test/load.js](test/load.js) | Loads `porter.js` into a Node `vm` with stand-ins for Apps Script services. No test sends mail or calls Google. |
 | [.clasp.json.example](.clasp.json.example) | Shape of the local `.clasp.json` (`scriptId`, `projectId`). |
 | [.claspignore](.claspignore) | Keeps tests and tooling out of `clasp push`. |
 | [.github/workflows/](.github/workflows) | `test.yml` runs `npm test` on every push and pull request. `deploy.yml` pushes to Apps Script on every push to `main`. See [Deploying from GitHub](#deploying-from-github). |
@@ -471,7 +471,7 @@ The secret holds a refresh token for your Google Account. A new `clasp login` or
 ### Changing a filter rule
 
 1. Add a failing case to [test/classify.test.js](test/classify.test.js).
-2. Change the pattern in [code.js](code.js). Keep subject-only rules from blocking receipts, and leave tracking, postal, order, and promo codes alone.
+2. Change the pattern in [porter.js](porter.js). Keep subject-only rules from blocking receipts, and leave tracking, postal, order, and promo codes alone.
 3. Run `npm run push`.
 
 > [!WARNING]

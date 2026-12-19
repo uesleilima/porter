@@ -14,6 +14,6 @@ function pushed(dir = root) {
   });
 }
 
-test('clasp push uploads only code.js', () => {
-  assert.deepEqual(pushed(), ['code.js']);
+test('clasp push uploads only porter.js', () => {
+  assert.deepEqual(pushed(), ['porter.js']);
 });

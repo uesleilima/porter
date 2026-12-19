@@ -2,7 +2,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { createContext, runInContext } = require('node:vm');
 
-const source = readFileSync(path.join(__dirname, '../code.js'), 'utf8');
+const source = readFileSync(path.join(__dirname, '../porter.js'), 'utf8');
 
 // Top-level consts are not globals in a vm script, so expose the ones tests use.
 const exportsSnippet = `
@@ -35,11 +35,11 @@ function fakeProps(initial = {}) {
   };
 }
 
-/** Loads code.js into a fresh sandbox. `globals` adds or overrides Apps Script services. */
+/** Loads porter.js into a fresh sandbox. `globals` adds or overrides Apps Script services. */
 function load(globals = {}) {
   const context = { console: { log() {}, error() {} }, Utilities, ...globals };
   createContext(context);
-  runInContext(source + exportsSnippet, context, { filename: 'code.js' });
+  runInContext(source + exportsSnippet, context, { filename: 'porter.js' });
   return context;
 }
 
