@@ -17,9 +17,10 @@
  * starts with a short block naming the original sender, recipients, and date,
  * and arrives with the raw message attached as original.eml
  * (From, Message-ID, and attachments preserved). The forward also copies
- * In-Reply-To and References from the original, and is sent into that same
- * thread, so a later reply chains back to this conversation. Unless KEEP_SENT
- * is true, the Sent copy is deleted on the next run, so the main inbox shows only the original.
+ * In-Reply-To and References from the original, so a later reply chains back
+ * to this conversation. Unless KEEP_SENT is true, the forward is sent outside
+ * the original thread and its Sent copy is deleted on the next run, so the main
+ * inbox shows only the original. With KEEP_SENT it is sent into that thread and kept.
  *
  * Labels on the main account: agent/blocked (held back), agent/failed (gave up
  * after retries). Put agent/forward on a thread to forward its held message anyway.
@@ -416,9 +417,9 @@ function sendRaw(raw, threadId) {
   return text ? JSON.parse(text) : {};
 }
 
-// The forward goes out from the main account, so Gmail files a Sent copy in the original thread.
-// Unless KEEP_SENT is set, it is deleted so the main inbox shows only the original. Gmail answers 500
-// to a delete right after the send, so the id is saved as d_<id> and deleted on the next run.
+// The forward goes out from the main account, so Gmail files a Sent copy. Unless KEEP_SENT is set,
+// that copy is sent outside the original thread and deleted. Gmail answers 500 to a delete
+// right after the send, so the id is saved as d_<id> and deleted on the next run.
 function queueSentCopy(id) {
   if (id) PropertiesService.getScriptProperties().setProperty('d_' + id, '0');
 }
@@ -499,7 +500,9 @@ function forward(msg, dest, size, keepSent) {
     originalFrom: msg.getFrom(),
     emlBytes,
   });
-  const threadId = messageId && subject ? String(msg.getThread().getId() || '') : '';
+  // Only a kept Sent copy goes into the original thread. One that will be deleted stays out of it,
+  // so it never shows in the main inbox. Replies still thread through In-Reply-To and References.
+  const threadId = keepSent && messageId && subject ? String(msg.getThread().getId() || '') : '';
   const sent = sendRaw(raw, threadId);
   if (!keepSent) queueSentCopy(sent.id);
 }
