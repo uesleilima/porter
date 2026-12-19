@@ -8,7 +8,7 @@ Porter forwards approved Gmail to a dedicated assistant mailbox. `code.js` runs 
 - `test/load.js` loads `code.js` in a Node `vm` with fake Apps Script services (`Utilities`, `PropertiesService`, `UrlFetchApp`, ...). Tests send no mail and call no Google API.
 - `test/classify.test.js` checks `classify()` with table-driven cases. `test/mime.test.js` checks the forward's MIME and header helpers. `test/run.test.js` drives `configure`, `install`, `uninstall`, and `run` against a fake Gmail REST API, including history, resync, and the `agent/forward` release. `test/push.test.js` fails if `clasp push` would upload anything besides `code.js`.
 - `appsscript.json` is the manifest (V8, `Europe/Brussels`). `.claspignore` drops `test/**` on push. Any other `.js` file in the repo is uploaded and becomes part of the live script.
-- Addresses live in Script Properties (`DEST_EMAIL`, optional `OWN_EMAILS`, `ONLY_FROM`, `SKIP_LABELS`), not in source. Run state lives there too: `history_id`, `q_*` queue, `m_*` done marks, `f_*` failure counts, `r_*` releases, `label_*` label ids.
+- Addresses live in Script Properties (`DEST_EMAIL`, optional `OWN_EMAILS`, `ONLY_FROM`, `SKIP_LABELS`), not in source. Run state lives there too: `history_id`, `q_*` queue, `done` (latest 400 handled ids), `f_*` failure counts, `r_*` releases, `label_*` label ids.
 
 ## Setup
 

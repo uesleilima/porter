@@ -503,10 +503,10 @@ function test() {
   return lines;
 }
 
-// Run state kept in Script Properties. q_<id> queued, m_<id> done, f_<key> failures, r_<threadId> release.
+// Run state kept in Script Properties. q_<id> queued, done (recent handled ids), f_<key> failures, r_<threadId> release.
 // LEGACY_KEYS are the time cursor from before the History API.
 const LEGACY_KEYS = ['start', 'last', 'scanned', 'scan_after', 'scan_began', 'page'];
-const STATE_KEYS = [...LEGACY_KEYS, 'history_id', 'history_page', 'synced', 'resync_after', 'resync_page', 'resync_seq'];
+const STATE_KEYS = [...LEGACY_KEYS, 'history_id', 'history_page', 'synced', 'resync_after', 'resync_page', 'resync_seq', 'done'];
 
 function install() {
   getConfig(); // fail fast if DEST_EMAIL is not configured
@@ -665,14 +665,30 @@ function labelMessage(props, id, name) {
   }
 }
 
-function done(props, id, now) {
-  props.setProperty('m_' + id, String(now));
+// History reports a message once, so this only catches overlaps (resync, a dropped history page,
+// a release of a queued message). One property with the latest ids keeps Script Properties readable.
+const DONE_MAX = 400; // 400 ids of 16 characters stay under the 9 KB limit of one property
+
+function doneIds(raw) {
+  try {
+    const ids = JSON.parse(raw || '[]');
+    return Array.isArray(ids) ? ids : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function done(props, id) {
+  const ids = doneIds(props.getProperty('done')).filter((x) => x !== id);
+  ids.push(id);
+  props.setProperty('done', JSON.stringify(ids.slice(-DONE_MAX)));
   props.deleteProperty('q_' + id);
   props.deleteProperty('f_' + id);
 }
 
 function enqueue(props, known, id, seq) {
-  if (!id || known['m_' + id] || known['q_' + id]) return;
+  if (!known._done) known._done = new Set(doneIds(known.done));
+  if (!id || known._done.has(id) || known['q_' + id]) return;
   known['q_' + id] = String(seq);
   props.setProperty('q_' + id, String(seq));
 }
@@ -703,20 +719,20 @@ function attempt(props, failKey, work, finish, giveUp) {
   }
 }
 
-function handleMessage(id, cfg, props, now) {
+function handleMessage(id, cfg, props) {
   let full;
   try {
     full = gmailApi('/messages/' + id + '?format=full');
   } catch (e) {
     if (e.code === 404) {
-      done(props, id, now);
+      done(props, id);
       return 'gone';
     }
     throw e;
   }
   const msg = toMessage(id, full);
   if (isSkipped(full.labelIds, cfg) || inList(address(msg.getFrom()), cfg.own)) {
-    done(props, id, now);
+    done(props, id);
     return 'ignore';
   }
   return attempt(props, 'f_' + id, () => {
@@ -725,12 +741,12 @@ function handleMessage(id, cfg, props, now) {
       labelMessage(props, id, LABELS.blocked);
       console.log(`BLOCK (${reason}) | ${msg.getFrom()} | ${msg.getSubject()}`);
     } else forward(msg, cfg.dest, full.sizeEstimate);
-  }, () => done(props, id, now), () => labelMessage(props, id, LABELS.failed));
+  }, () => done(props, id), () => labelMessage(props, id, LABELS.failed));
 }
 
 // agent/forward was put on a thread by hand: forward its held messages, or else its newest incoming one.
 // The picked ids are saved in r_<threadId>, so a retry finishes the same messages and nothing else.
-function releaseThread(threadId, cfg, props, now) {
+function releaseThread(threadId, cfg, props) {
   const key = 'r_' + threadId;
   const finish = () => {
     props.deleteProperty(key);
@@ -772,7 +788,7 @@ function releaseThread(threadId, cfg, props, now) {
         if (remove.length) gmailPost('/messages/' + id + '/modify', { removeLabelIds: remove });
         console.log(`RELEASE | ${msg.getFrom()} | ${msg.getSubject()}`);
       }
-      done(props, id, now);
+      done(props, id);
       ids.shift();
       props.setProperty(key, JSON.stringify(ids));
     }
@@ -873,7 +889,7 @@ function sync(props, cfg, now) {
 }
 
 // Releases first, then the queue in arrival order, BATCH items per run in all.
-function drain(props, cfg, now) {
+function drain(props, cfg) {
   const all = props.getProperties();
   const releases = Object.keys(all).filter((key) => key.startsWith('r_')).map((key) => key.slice(2));
   const queue = Object.keys(all)
@@ -884,12 +900,12 @@ function drain(props, cfg, now) {
   let handled = 0;
   for (const threadId of releases) {
     if (worked >= BATCH) return;
-    worked += releaseThread(threadId, cfg, props, now);
+    worked += releaseThread(threadId, cfg, props);
   }
   for (const id of queue) {
     if (worked >= BATCH) break;
     if (!props.getProperty('q_' + id)) continue; // a release above already handled it
-    if (handleMessage(id, cfg, props, now) === 'ok') handled++;
+    if (handleMessage(id, cfg, props) === 'ok') handled++;
     worked++;
   }
   if (handled) console.log('forwarded or blocked ' + handled);
@@ -903,9 +919,10 @@ function run() {
     const props = PropertiesService.getScriptProperties();
     const now = Date.now();
     sync(props, cfg, now);
-    drain(props, cfg, now);
-    Object.entries(props.getProperties()).forEach(([key, at]) => {
-      if (key.startsWith('m_') && now - Number(at) > 3 * DAY) props.deleteProperty(key);
+    drain(props, cfg);
+    // Older versions kept one m_<id> property per handled message.
+    Object.keys(props.getProperties()).forEach((key) => {
+      if (key.startsWith('m_')) props.deleteProperty(key);
     });
   } finally {
     lock.releaseLock();
