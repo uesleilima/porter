@@ -87,6 +87,25 @@ test('buildForwardMime omits reply headers for a message without an id', () => {
   assert.doesNotMatch(raw, /In-Reply-To|References/);
 });
 
+test('buildForwardMime names the original sender and can leave out the attachment', () => {
+  const raw = mime({ originalFrom: 'José <jose@shop.example>', emlBytes: null });
+  const [head] = raw.split('\r\n\r\n');
+  const from = head.match(/\r\nX-Porter-Original-From: (.+(?:\r\n .+)*)/)[1];
+  assert.equal(decodeWords(from.replace(/\r\n /g, '')), 'José <jose@shop.example>');
+  assert.doesNotMatch(raw, /original\.eml/);
+  assert.ok(raw.endsWith('--mix_uuid--\r\n'));
+});
+
+test('withOrigin puts the escaped origin block inside body, or first without one', () => {
+  const lines = ['From: A <a@x.example>', 'Subject: 1 < 2'];
+  assert.equal(
+    code.withOrigin('<html><body class="x"><p>Hi</p></body></html>', lines),
+    '<html><body class="x"><div style="font:12px/1.4 sans-serif;color:#555;border-bottom:1px solid #ddd;padding-bottom:8px;margin-bottom:12px">'
+      + 'From: A &lt;a@x.example&gt;<br>Subject: 1 &lt; 2</div><p>Hi</p></body></html>',
+  );
+  assert.match(code.withOrigin('<p>Hi $&</p>', lines), /^<div [^>]+>From: .*<\/div><p>Hi \$&<\/p>$/);
+});
+
 test('b64Lines wraps base64 at 76 characters', () => {
   const lines = code.b64Lines('x'.repeat(200)).split('\r\n');
   assert.ok(lines.length > 1);

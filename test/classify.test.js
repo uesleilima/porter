@@ -116,6 +116,48 @@ cases([
   ['otp: ignores Dutch pay-with-code', { plain: 'Betaal met de code 123456 bij de kassa' }, null],
   ['otp: ignores years', { plain: 'Your PIN 2025 is not valid' }, null],
   ['otp: ignores short numbers', { plain: 'Use code 123 at checkout' }, null],
+  ['otp: digits before a branded plain code', { plain: '482910 is your Acme code' }, 'numeric code'],
+  ['otp: French digits before the code word', { plain: '482910 est votre code' }, 'numeric code'],
+  ['otp: German compound code word', { plain: 'Ihr Bestätigungscode: 482910' }, /^(phrase: |numeric code)/],
+  ['otp: ignores a zip code after the digits', { plain: '12345 is the zip code for the venue' }, null],
+  ['otp: ignores French postal codes', { plain: 'Code postal 75001 Paris' }, null],
+  ['otp: ignores French promo codes', { plain: 'Code promo 20250 valable en magasin' }, null],
+  ['otp: ignores Spanish discount codes', { plain: 'Tu código de descuento 778899' }, null],
+  ['otp: ignores Spanish tracking codes', { plain: 'Código de seguimiento 12345678' }, null],
+]);
+
+// HTML that hides a code from a plain-text reading.
+cases([
+  ['html: hex entities', { plain: '', html: '<p>Your code: &#x34;&#x38;&#x32;&#x39;&#x31;&#x30;</p>' }, 'numeric code'],
+  ['html: one digit per cell', { plain: '', html: '<p>Your code</p><table><tr><td>4</td><td>8</td><td> 2 </td><td>9</td><td>1</td><td>0</td></tr></table>' }, 'numeric code'],
+  ['html: one entity digit per span', { plain: '', html: 'Your code <span>&#52;</span><span>&#56;</span><span>&#50;</span><span>&#57;</span>' }, 'numeric code'],
+  ['html: keeps amounts in separate cells', { plain: '', html: '<td>Betaald met PIN</td><td>12</td><td>50</td>' }, null],
+  ['html: out-of-range entity does not throw', { plain: '', html: '<p>&#99999999; hello</p>' }, null],
+]);
+
+// German, Spanish, and French.
+cases([
+  ['de: subject password', { subject: 'Passwort zurücksetzen' }, /^subject: /],
+  ['de: subject security alert', { subject: 'Sicherheitswarnung für Ihr Konto' }, /^subject: /],
+  ['de: phrase password changed', { plain: 'Ihr Passwort wurde geändert.' }, /^phrase: /],
+  ['de: phrase new sign-in', { plain: 'Neue Anmeldung bei Ihrem Konto' }, /^phrase: /],
+  ['de: phrase two-factor', { plain: 'Zwei-Faktor-Authentifizierung aktiviert' }, /^phrase: /],
+  ['de: keeps work safety news', { subject: 'Arbeitssicherheit im Lager' }, null],
+  ['de: keeps event registration', { subject: 'Anmeldung zum Workshop bestätigt' }, null],
+  ['es: subject password', { subject: 'Restablece tu contraseña' }, /^subject: /],
+  ['es: phrase verification code', { plain: 'Tu código de verificación es 482910' }, /^phrase: /],
+  ['es: phrase suspicious activity', { plain: 'Detectamos actividad sospechosa en tu cuenta' }, /^phrase: /],
+  ['es: phrase new sign-in', { plain: 'Nuevo inicio de sesión en tu cuenta' }, /^phrase: /],
+  ['es: footer is kept', { plain: 'Nunca te pediremos tu código de seguridad. Gracias por tu compra.' }, null],
+  ['fr: subject password', { subject: 'Réinitialisation du mot de passe' }, /^subject: /],
+  ['fr: phrase verification code', { plain: 'Votre code de vérification : 482910' }, /^phrase: /],
+  ['fr: phrase password changed', { plain: 'Votre mot de passe a été modifié.' }, /^phrase: /],
+  ['fr: phrase new sign-in', { plain: 'Nouvelle connexion à votre compte' }, /^phrase: /],
+  ['fr: footer is kept', { plain: 'Nous ne vous demanderons jamais votre code de sécurité. Merci pour votre commande.' }, null],
+  ['fr: keeps social security mail', { subject: 'Votre attestation de sécurité sociale' }, null],
+  ['fr: keeps delivery address checks', { plain: 'Merci de confirmer votre adresse de livraison.' }, null],
+  ['fr: phrase confirm email address', { plain: 'Confirmez votre adresse e-mail pour continuer' }, /^phrase: /],
+  ['es: keeps social security mail', { subject: 'Tu vida laboral - Seguridad Social' }, null],
 ]);
 
 // Auth and reset links.

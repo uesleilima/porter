@@ -8,12 +8,12 @@ const b64url = (text) => Buffer.from(text).toString('base64url');
 
 const message = (id, {
   from = 'Shop <billing@example.com>', subject = 'Invoice', plain = 'Amount due.', html = '',
-  age = MIN, labelIds = ['INBOX'], headers = [],
+  labelIds = ['INBOX'], headers = [], threadId = 't_' + id, sizeEstimate = 2000,
 } = {}) => ({
   id,
-  threadId: 't_' + id,
-  internalDate: String(Date.now() - age),
+  threadId,
   labelIds,
+  sizeEstimate,
   payload: {
     mimeType: 'multipart/alternative',
     headers: [
@@ -29,6 +29,10 @@ const message = (id, {
   },
 });
 
+// History records as Gmail returns them.
+const added = (m) => ({ messagesAdded: [{ message: { id: m.id, threadId: m.threadId, labelIds: m.labelIds } }] });
+const labelled = (m, labelIds) => ({ labelsAdded: [{ message: { id: m.id, threadId: m.threadId }, labelIds }] });
+
 const reply = (code, body = {}) => ({
   getResponseCode: () => code,
   getContentText: () => (typeof body === 'string' ? body : JSON.stringify(body)),
@@ -36,32 +40,47 @@ const reply = (code, body = {}) => ({
 
 /**
  * Fake Gmail REST API plus the Apps Script services run() touches.
- * `pages` maps a page token ('' for the first page) to message ids.
+ * `history` maps a page token ('' for the first page) to history records, or is 404 for an expired id.
+ * `pages` maps a search page token to message ids, for test() and resync.
  */
-function setup({ messages = [], pages, labels = [], props = {}, send, full, locked = false, ownerEmail = 'main@gmail.com' } = {}) {
+function setup({
+  messages = [], history, pages, labels = [], props = {}, send, full, locked = false,
+  ownerEmail = 'main@gmail.com', historyId = '200',
+} = {}) {
   const byId = Object.fromEntries(messages.map((m) => [m.id, m]));
+  const historyMap = history || { '': messages.map(added) };
   const pageMap = pages || { '': messages.map((m) => m.id) };
   const store = fakeProps({
     DEST_EMAIL: 'assistant@example.com',
-    start: String(Date.now() - 60 * MIN),
-    scanned: String(Date.now() - 60 * MIN),
+    history_id: '100',
+    synced: String(Date.now() - 5 * MIN),
     ...props,
   });
-  const gmail = { calls: [], sent: [], labelled: [], labels: [...labels] };
+  const gmail = { calls: [], sent: [], modified: [], threadsModified: [], labels: [...labels] };
   const triggers = [];
+  const nextToken = (map, token) => {
+    const tokens = Object.keys(map);
+    return tokens[tokens.indexOf(token) + 1];
+  };
 
   const fetch = (url, options = {}) => {
     const path = url.slice(API.length);
     const method = (options.method || 'get').toUpperCase();
     gmail.calls.push(`${method} ${path}`);
     let m;
+    if (method === 'GET' && path === '/profile') return reply(200, { historyId });
+    if (method === 'GET' && (m = path.match(/^\/history\?startHistoryId=([^&]+)&historyTypes=messageAdded&historyTypes=labelAdded&maxResults=500(?:&pageToken=(.+))?$/))) {
+      if (historyMap === 404) return reply(404, 'Requested entity was not found.');
+      const token = m[2] ? decodeURIComponent(m[2]) : '';
+      if (!(token in historyMap)) return reply(400, 'Invalid pageToken');
+      const next = nextToken(historyMap, token);
+      return reply(200, { history: historyMap[token], historyId, ...(next ? { nextPageToken: next } : {}) });
+    }
     if (method === 'GET' && (m = path.match(/^\/messages\?maxResults=\d+&q=([^&]+)(?:&pageToken=(.+))?$/))) {
       const token = m[2] ? decodeURIComponent(m[2]) : '';
       if (!(token in pageMap)) return reply(400, 'Invalid pageToken');
-      const ids = pageMap[token];
-      const tokens = Object.keys(pageMap);
-      const next = tokens[tokens.indexOf(token) + 1];
-      return reply(200, { messages: ids.map((id) => ({ id })), ...(next ? { nextPageToken: next } : {}) });
+      const next = nextToken(pageMap, token);
+      return reply(200, { messages: pageMap[token].map((id) => ({ id })), ...(next ? { nextPageToken: next } : {}) });
     }
     if (method === 'GET' && (m = path.match(/^\/messages\/([^/?]+)\?format=full$/))) {
       if (full) {
@@ -73,14 +92,24 @@ function setup({ messages = [], pages, labels = [], props = {}, send, full, lock
     if (method === 'GET' && (m = path.match(/^\/messages\/([^/?]+)\?format=raw$/))) {
       return reply(200, { raw: b64url(`From: original@example.com\r\nMessage-ID: <${m[1]}@mail.example>\r\n\r\nbody`) });
     }
+    if (method === 'GET' && (m = path.match(/^\/threads\/([^/?]+)\?format=minimal$/))) {
+      const inThread = messages.filter((msg) => msg.threadId === m[1]);
+      if (!inThread.length) return reply(404, 'Not Found');
+      return reply(200, { id: m[1], messages: inThread.map(({ id, labelIds }) => ({ id, labelIds })) });
+    }
     if (method === 'GET' && path === '/labels') return reply(200, { labels: gmail.labels });
     if (method === 'POST' && path === '/labels') {
-      const label = { id: 'Label_new', ...JSON.parse(options.payload) };
+      const body = JSON.parse(options.payload);
+      const label = { id: 'Label_' + body.name.split('/').pop(), ...body };
       gmail.labels.push(label);
       return reply(200, label);
     }
+    if (method === 'POST' && (m = path.match(/^\/messages\/([^/]+)\/modify$/))) {
+      gmail.modified.push({ id: m[1], ...JSON.parse(options.payload) });
+      return reply(200);
+    }
     if (method === 'POST' && (m = path.match(/^\/threads\/([^/]+)\/modify$/))) {
-      gmail.labelled.push({ threadId: m[1], ...JSON.parse(options.payload) });
+      gmail.threadsModified.push({ threadId: m[1], ...JSON.parse(options.payload) });
       return reply(200);
     }
     if (method === 'POST' && path === '/messages/send') {
@@ -118,6 +147,11 @@ function setup({ messages = [], pages, labels = [], props = {}, send, full, lock
 }
 
 const sentOnly = (gmail) => gmail.sent.filter((s) => s.code === 200);
+const fetched = (gmail, id) => gmail.calls.includes(`GET /messages/${id}?format=full`);
+const textOf = (mime, type) => {
+  const match = mime.match(new RegExp(`Content-Type: ${type}[^\\r]*\\r\\n(?:[^\\r]+\\r\\n)*\\r\\n([A-Za-z0-9+/=\\r\\n]+?)\\r\\n--`));
+  return match ? Buffer.from(match[1].replace(/\r\n/g, ''), 'base64').toString('utf8') : null;
+};
 
 // ---------- configuration ----------
 
@@ -129,14 +163,23 @@ test('configure saves settings and getConfig adds owner and destination to own',
   assert.equal(props.ONLY_FROM, 'boss@example.com,partner.test');
   assert.deepEqual([...cfg.own], ['me@work.example', 'alias.example', 'main@gmail.com', 'assistant@example.com']);
   assert.deepEqual([...cfg.onlyFrom], ['boss@example.com', 'partner.test']);
+  assert.deepEqual([...cfg.skipLabels], []);
 });
 
 test('configure clears optional settings with an empty value and keeps them with null', () => {
-  const { code, props } = setup({ props: { OWN_EMAILS: 'a@x.example', ONLY_FROM: 'b@x.example' } });
+  const { code, props } = setup({ props: { OWN_EMAILS: 'a@x.example', ONLY_FROM: 'b@x.example', SKIP_LABELS: 'social' } });
   code.configure('assistant@example.com', '', null);
   assert.equal(props.OWN_EMAILS, undefined);
   assert.equal(props.ONLY_FROM, 'b@x.example');
+  assert.equal(props.SKIP_LABELS, 'social');
   assert.throws(() => code.configure('  '), /destEmail is required/);
+});
+
+test('configure saves SKIP_LABELS as Gmail label ids', () => {
+  const { code, props } = setup();
+  const cfg = code.configure('assistant@example.com', '', '', 'Promotions, label_12, category_social, IMPORTANT');
+  assert.equal(props.SKIP_LABELS, 'Promotions, label_12, category_social, IMPORTANT');
+  assert.deepEqual([...cfg.skipLabels], ['CATEGORY_PROMOTIONS', 'Label_12', 'CATEGORY_SOCIAL', 'IMPORTANT']);
 });
 
 test('getConfig requires DEST_EMAIL and tolerates a missing owner email', () => {
@@ -150,13 +193,15 @@ test('getConfig requires DEST_EMAIL and tolerates a missing owner email', () => 
 
 test('test() classifies the last 14 days through the Gmail API and sends nothing', () => {
   const { code, props, gmail } = setup({
+    props: { SKIP_LABELS: 'promotions' },
     messages: [
       message('a', { subject: 'Invoice 42' }),
       message('b', { subject: 'Your login code' }),
       message('own', { from: 'Me <main@gmail.com>' }),
       message('draft', { labelIds: ['DRAFT'] }),
+      message('promo', { labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'] }),
     ],
-    pages: { '': ['a', 'b', 'gone', 'own', 'draft'] },
+    pages: { '': ['a', 'b', 'gone', 'own', 'draft', 'promo'] },
   });
   const before = { ...props };
   const lines = [...code.test()];
@@ -164,30 +209,37 @@ test('test() classifies the last 14 days through the Gmail API and sends nothing
     'FORWARD | Shop <billing@example.com> | Invoice 42',
     'BLOCK (subject: login) | Shop <billing@example.com> | Your login code',
   ]);
-  assert.match(gmail.calls[0], /^GET \/messages\?maxResults=100&q=newer_than%3A14d$/);
+  assert.equal(gmail.calls[0], 'GET /messages?maxResults=100&q=' + encodeURIComponent('newer_than:14d -in:sent -in:drafts -in:chats'));
   assert.equal(gmail.sent.length, 0);
-  assert.equal(gmail.labelled.length, 0);
+  assert.equal(gmail.modified.length, 0);
   assert.deepEqual(props, before);
 });
 
 test('test() falls back to synthetic checks when there is no eligible mail', () => {
   const { code } = setup({ messages: [message('own', { from: 'main@gmail.com' })] });
   const lines = [...code.test()];
-  assert.equal(lines[0], 'No eligible emails in the last 14 days (total messages=1, skipped own=1).');
+  assert.equal(lines[0], 'No eligible emails in the last 14 days (total messages=1, skipped=1).');
   assert.equal(lines[1], 'Synthetic block test: subject: login');
   assert.equal(lines[2], 'Synthetic forward test: FORWARD');
 });
 
 // ---------- triggers ----------
 
-test('install resets the scan state, keeps settings, and creates one 5-minute trigger', () => {
-  const { code, props, triggers } = setup({
-    props: { page: 'p2', scan_after: '1', scan_began: '1', last: '1', m_old: '1', f_old: '2', label_blocked: 'Label_1', ONLY_FROM: 'x.example' },
+test('install starts from the current history id, creates agent/forward, and one 5-minute trigger', () => {
+  const { code, props, triggers, gmail } = setup({
+    props: {
+      page: 'p2', scan_after: '1', scanned: '1', start: '1', history_page: 'x', q_old: '1', r_t: '1',
+      m_old: '1', f_old: '2', label_blocked: 'Label_stale', ONLY_FROM: 'x.example',
+    },
+    labels: [{ id: 'Label_7', name: 'agent/blocked' }],
   });
   code.install();
   code.install();
-  assert.deepEqual(Object.keys(props).sort(), ['DEST_EMAIL', 'ONLY_FROM', 'label_blocked', 'scanned', 'start']);
-  assert.equal(props.start, props.scanned);
+  assert.deepEqual(Object.keys(props).sort(), ['DEST_EMAIL', 'ONLY_FROM', 'history_id', 'label_blocked', 'label_forward', 'synced']);
+  assert.equal(props.history_id, '200');
+  assert.equal(props.label_blocked, 'Label_7');
+  assert.equal(props.label_forward, 'Label_forward');
+  assert.equal(gmail.labels.filter((l) => l.name === 'agent/forward').length, 1);
   assert.equal(triggers.length, 1);
   assert.equal(triggers[0].getHandlerFunction(), 'run');
   assert.equal(triggers[0].minutes, 5);
@@ -207,18 +259,104 @@ test('uninstall removes only run triggers', () => {
   assert.deepEqual(triggers.map((t) => t.getHandlerFunction()), ['other']);
 });
 
-// ---------- run ----------
+// ---------- run: sync ----------
 
 test('run requires install and does nothing without the lock', () => {
-  assert.throws(() => setup({ props: { start: '' } }).code.run(), /Run install\(\) first/);
+  assert.throws(() => setup({ props: { history_id: '' } }).code.run(), /Run install\(\) first/);
   const { code, gmail } = setup({ locked: true, messages: [message('a')] });
   code.run();
   assert.equal(gmail.calls.length, 0);
 });
 
-test('run forwards an approved message into its thread with reply headers and the original attached', () => {
+test('run reads history from the saved id and moves the id forward', () => {
+  const { code, props, gmail } = setup({ messages: [message('a')] });
+  code.run();
+  assert.ok(gmail.calls.includes('GET /history?startHistoryId=100&historyTypes=messageAdded&historyTypes=labelAdded&maxResults=500'));
+  assert.equal(props.history_id, '200');
+  assert.ok(Number(props.synced) > Date.now() - MIN);
+  assert.equal(sentOnly(gmail).length, 1);
+  assert.ok(props.m_a);
+  assert.equal(props.q_a, undefined);
+});
+
+test('run skips sent, draft, spam, chat, and SKIP_LABELS mail without fetching it', () => {
+  const messages = [
+    message('sent', { labelIds: ['SENT'] }),
+    message('draft', { labelIds: ['DRAFT'] }),
+    message('spam', { labelIds: ['SPAM'] }),
+    message('chat', { labelIds: ['CHAT'] }),
+    message('promo', { labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'] }),
+    message('a'),
+  ];
+  const { code, gmail } = setup({ messages, props: { SKIP_LABELS: 'promotions' } });
+  code.run();
+  ['sent', 'draft', 'spam', 'chat', 'promo'].forEach((id) => assert.ok(!fetched(gmail, id), id));
+  assert.deepEqual(sentOnly(gmail).map((s) => s.threadId), ['t_a']);
+});
+
+test('run follows history pages in one run', () => {
+  const [a, b] = [message('a'), message('b')];
+  const { code, props, gmail } = setup({ messages: [a, b], history: { '': [added(a)], p2: [added(b)] } });
+  code.run();
+  assert.ok(gmail.calls.some((c) => c.endsWith('&pageToken=p2')));
+  assert.equal(sentOnly(gmail).length, 2);
+  assert.equal(props.history_page, undefined);
+  assert.equal(props.history_id, '200');
+});
+
+test('run drops a stale history page token and keeps the history id', () => {
+  const { code, props, gmail } = setup({ messages: [message('a')], props: { history_page: 'stale' } });
+  code.run();
+  assert.equal(props.history_page, undefined);
+  assert.equal(props.history_id, '100');
+  code.run();
+  assert.equal(sentOnly(gmail).length, 1);
+});
+
+test('run resyncs by search when Gmail no longer has the history id', () => {
+  const synced = Date.now() - 9 * 864e5;
   const { code, props, gmail } = setup({
-    messages: [message('a', { html: '<p>Amount <b>due</b></p>', headers: [{ name: 'References', value: '<prev@mail.example>' }] })],
+    messages: [message('new'), message('old')],
+    history: 404,
+    pages: { '': ['new', 'done'], p2: ['old'] },
+    props: { synced: String(synced), m_done: String(Date.now()) },
+  });
+  code.run();
+  const q = encodeURIComponent(`after:${Math.floor((synced - 10 * MIN) / 1000)} -in:sent -in:drafts -in:chats`);
+  assert.ok(gmail.calls.includes(`GET /messages?maxResults=100&q=${q}`));
+  assert.ok(gmail.calls.indexOf('GET /profile') < gmail.calls.indexOf(`GET /messages?maxResults=100&q=${q}`));
+  assert.equal(props.history_id, '200');
+  // Search lists newest first; the queue forwards oldest first and skips what is done.
+  assert.deepEqual(sentOnly(gmail).map((s) => s.threadId), ['t_old', 't_new']);
+  assert.ok(!fetched(gmail, 'done'));
+});
+
+test('run upgrades an install that still has the time cursor', () => {
+  const scanned = Date.now() - 30 * MIN;
+  const { code, props, gmail } = setup({
+    messages: [message('a')],
+    props: { history_id: '', start: '1', scanned: String(scanned), scan_after: '', page: 'p', m_old: String(Date.now()) },
+  });
+  code.run();
+  assert.ok(gmail.calls.some((c) => c.includes('q=' + encodeURIComponent(`after:${Math.floor((scanned - 10 * MIN) / 1000)} `))));
+  assert.equal(props.history_id, '200');
+  ['start', 'scanned', 'scan_after', 'page'].forEach((key) => assert.equal(props[key], undefined, key));
+  assert.ok(props.m_old);
+  assert.equal(sentOnly(gmail).length, 1);
+});
+
+// ---------- run: messages ----------
+
+test('run forwards an approved message into its thread with reply headers, origin, and the original attached', () => {
+  const { code, gmail } = setup({
+    messages: [message('a', {
+      html: '<html><body><p>Amount <b>due</b></p></body></html>',
+      headers: [
+        { name: 'References', value: '<prev@mail.example>' },
+        { name: 'To', value: 'main@gmail.com' },
+        { name: 'Date', value: 'Mon, 1 Dec 2026 10:00:00 +0100' },
+      ],
+    })],
   });
   code.run();
   assert.equal(gmail.sent.length, 1);
@@ -227,26 +365,28 @@ test('run forwards an approved message into its thread with reply headers and th
   assert.match(sent.mime, /^MIME-Version: 1\.0\r\nTo: assistant@example\.com\r\nSubject: Invoice\r\n/);
   assert.match(sent.mime, /\r\nIn-Reply-To: <a@mail\.example>\r\n/);
   assert.match(sent.mime, /\r\nReferences: <prev@mail\.example> <a@mail\.example>\r\n/);
-  assert.match(sent.mime, /multipart\/alternative/);
+  assert.match(sent.mime, /\r\nX-Porter-Original-From: Shop <billing@example\.com>\r\n/);
   assert.match(sent.mime, /filename="original\.eml"/);
-  assert.ok(props.m_a);
-  assert.equal(gmail.labelled.length, 0);
-  // The scan finished, so the cursor moves forward and the page state is cleared.
-  assert.equal(props.scan_after, undefined);
-  assert.equal(props.page, undefined);
-  assert.ok(Number(props.scanned) > Date.now() - MIN);
+  assert.equal(textOf(sent.mime, 'text/plain'), [
+    '---------- Forwarded by Porter ----------',
+    'From: Shop <billing@example.com>',
+    'To: main@gmail.com',
+    'Date: Mon, 1 Dec 2026 10:00:00 +0100',
+    'Subject: Invoice',
+    '',
+    'Amount due.',
+  ].join('\n'));
+  assert.match(textOf(sent.mime, 'text/html'), /^<html><body><div [^>]+>---------- Forwarded by Porter ----------<br>From: Shop &lt;billing@example\.com&gt;<br>.*<\/div><p>Amount/);
+  assert.equal(gmail.modified.length, 0);
 });
 
-test('run queries from the install time, with a 10-minute overlap after a finished scan', () => {
-  const start = Date.now() - 60 * MIN;
-  const first = setup({ props: { start: String(start), scanned: String(start) } });
-  first.code.run();
-  assert.match(first.gmail.calls[0], new RegExp(`q=after%3A${Math.floor(start / 1000)}$`));
-
-  const scanned = Date.now() - 20 * MIN;
-  const later = setup({ props: { start: String(start), scanned: String(scanned) } });
-  later.code.run();
-  assert.match(later.gmail.calls[0], new RegExp(`q=after%3A${Math.floor((scanned - 10 * MIN) / 1000)}$`));
+test('run leaves out original.eml for a message too big to forward whole', () => {
+  const { code, gmail } = setup({ messages: [message('big', { sizeEstimate: 20 * 1048576 })] });
+  code.run();
+  assert.equal(sentOnly(gmail).length, 1);
+  assert.doesNotMatch(gmail.sent[0].mime, /original\.eml"/);
+  assert.match(textOf(gmail.sent[0].mime, 'text/plain'), /original\.eml omitted: the message is 20\.0 MB\. Open it in the main mailbox\./);
+  assert.ok(!gmail.calls.includes('GET /messages/big?format=raw'));
 });
 
 test('run labels a blocked message instead of forwarding it and caches the label', () => {
@@ -255,19 +395,19 @@ test('run labels a blocked message instead of forwarding it and caches the label
   });
   code.run();
   assert.equal(gmail.sent.length, 0);
-  assert.deepEqual(gmail.labelled.map((l) => [l.threadId, l.addLabelIds[0]]), [['t_a', 'Label_new'], ['t_b', 'Label_new']]);
-  assert.equal(props.label_blocked, 'Label_new');
-  assert.equal(gmail.calls.filter((c) => c === 'POST /labels').length, 1);
+  assert.deepEqual(gmail.modified.map((l) => [l.id, l.addLabelIds[0]]), [['a', 'Label_blocked'], ['b', 'Label_blocked']]);
+  assert.equal(props.label_blocked, 'Label_blocked');
+  assert.equal(gmail.labels.filter((l) => l.name === 'agent/blocked').length, 1);
   assert.ok(props.m_a && props.m_b);
 });
 
 test('run reuses an existing agent/blocked label', () => {
   const { code, props, gmail } = setup({
     messages: [message('a', { subject: 'Password reset' })],
-    labels: [{ id: 'Label_7', name: 'agent/blocked' }],
+    labels: [{ id: 'Label_7', name: 'agent/blocked' }, { id: 'Label_8', name: 'agent/forward' }],
   });
   code.run();
-  assert.equal(gmail.labelled[0].addLabelIds[0], 'Label_7');
+  assert.equal(gmail.modified[0].addLabelIds[0], 'Label_7');
   assert.equal(props.label_blocked, 'Label_7');
   assert.ok(!gmail.calls.includes('POST /labels'));
 });
@@ -278,30 +418,26 @@ test('run forgets a cached label that no longer exists', () => {
     props: { label_blocked: 'Label_gone' },
   });
   const fetch = code.UrlFetchApp.fetch;
-  code.UrlFetchApp.fetch = (url, options) => (url.endsWith('/threads/t_a/modify') && options.payload.includes('Label_gone')
-    ? reply(404, 'Label not found')
+  code.UrlFetchApp.fetch = (url, options) => (url.endsWith('/messages/a/modify') && options.payload.includes('Label_gone')
+    ? reply(400, 'Invalid label')
     : fetch(url, options));
   code.run();
   assert.equal(props.label_blocked, undefined);
   assert.equal(props.f_a, '1');
+  assert.ok(props.q_a);
   code.run();
-  assert.equal(gmail.labelled[0].addLabelIds[0], 'Label_new');
+  assert.equal(gmail.modified[0].addLabelIds[0], 'Label_blocked');
   assert.ok(props.m_a);
 });
 
-test('run ignores own mail, drafts, and mail older than the cursor without sending', () => {
+test('run ignores own mail without sending or labelling', () => {
   const { code, props, gmail } = setup({
-    messages: [
-      message('own', { from: 'Me <main@gmail.com>' }),
-      message('dest', { from: 'assistant@example.com' }),
-      message('draft', { labelIds: ['DRAFT'] }),
-      message('old', { age: 2 * 60 * MIN }),
-    ],
+    messages: [message('own', { from: 'Me <main@gmail.com>' }), message('dest', { from: 'assistant@example.com' })],
   });
   code.run();
   assert.equal(gmail.sent.length, 0);
-  assert.equal(gmail.labelled.length, 0);
-  ['own', 'dest', 'draft', 'old'].forEach((id) => assert.ok(props['m_' + id], id));
+  assert.equal(gmail.modified.length, 0);
+  ['own', 'dest'].forEach((id) => assert.ok(props['m_' + id], id));
 });
 
 test('run respects ONLY_FROM and OWN_EMAILS from Script Properties', () => {
@@ -312,44 +448,46 @@ test('run respects ONLY_FROM and OWN_EMAILS from Script Properties', () => {
   code.run();
   assert.equal(gmail.sent.length, 1);
   assert.equal(gmail.sent[0].threadId, 't_a');
-  assert.deepEqual(gmail.labelled.map((l) => l.threadId), ['t_b']);
+  assert.deepEqual(gmail.modified.map((l) => l.id), ['b']);
 });
 
 test('run skips messages it already handled and marks deleted ones', () => {
+  const a = message('a');
   const { code, props, gmail } = setup({
-    messages: [message('a')],
-    pages: { '': ['done', 'gone', 'a'] },
+    messages: [a],
+    history: { '': [added({ id: 'done', threadId: 't' }), added({ id: 'gone', threadId: 't' }), added(a), added(a)] },
     props: { m_done: String(Date.now()) },
   });
   code.run();
-  assert.ok(!gmail.calls.some((c) => c.startsWith('GET /messages/done')));
+  assert.ok(!fetched(gmail, 'done'));
   assert.ok(props.m_gone);
   assert.equal(gmail.sent.length, 1);
 });
 
-test('run retries a failed send up to 5 times, then gives up on that message', () => {
+test('run retries a failed send up to 5 times, labels it agent/failed, and keeps going meanwhile', () => {
   const { code, props, gmail } = setup({
     messages: [message('a'), message('b')],
-    send: () => reply(502, 'Bad Gateway'),
+    send: (payload) => (Buffer.from(payload.raw, 'base64url').toString().includes('<a@mail.example>') ? reply(400, 'Invalid To header') : reply(200)),
   });
   for (let attempt = 1; attempt <= 4; attempt++) {
     code.run();
     assert.equal(props.f_a, String(attempt));
     assert.equal(props.m_a, undefined);
-    // A failure stops the page so the message is retried before anything newer.
-    assert.ok(!gmail.calls.includes('GET /messages/b?format=full'));
-    assert.ok(props.scan_after);
+    assert.ok(props.q_a);
   }
+  assert.equal(sentOnly(gmail).length, 1); // b was not held up by a
   code.run();
   assert.ok(props.m_a);
   assert.equal(props.f_a, undefined);
+  assert.equal(props.q_a, undefined);
   assert.equal(gmail.sent.filter((s) => s.threadId === 't_a').length, 5);
+  assert.deepEqual(gmail.modified.map((l) => [l.id, l.addLabelIds[0]]), [['a', 'Label_failed']]);
 });
 
 test('run clears the retry counter once a message succeeds', () => {
   const { code, props, gmail } = setup({
     messages: [message('a')],
-    send: (_, n) => (n === 0 ? reply(502, 'Bad Gateway') : reply(200)),
+    send: (_, n) => (n === 0 ? reply(400, 'Invalid To header') : reply(200)),
   });
   code.run();
   assert.equal(props.f_a, '1');
@@ -362,12 +500,16 @@ test('run clears the retry counter once a message succeeds', () => {
 for (const [label, response] of [
   ['quota', reply(429, 'User-rate limit exceeded')],
   ['auth', reply(401, 'Invalid Credentials')],
+  ['gateway', reply(502, 'Bad Gateway')],
+  ['timeout', reply(504, 'Gateway Timeout')],
 ]) {
   test(`run stops on a ${label} error without counting it against the message`, () => {
     const { code, props } = setup({ messages: [message('a')], send: () => response });
     assert.throws(() => code.run(), /Gmail send failed/);
     assert.equal(props.f_a, undefined);
     assert.equal(props.m_a, undefined);
+    assert.ok(props.q_a);
+    assert.equal(props.history_id, '200'); // the queue keeps it, so history moves on
   });
 }
 
@@ -376,6 +518,7 @@ test('run stops when reading a message hits a quota error', () => {
   assert.throws(() => code.run(), /Gmail API 429/);
   assert.equal(props.m_a, undefined);
   assert.equal(props.f_a, undefined);
+  assert.ok(props.q_a);
 });
 
 test('run resends without the thread when Gmail rejects the thread id', () => {
@@ -399,52 +542,124 @@ test('run sends a message without Message-ID or subject outside any thread', () 
   assert.doesNotMatch(gmail.sent[0].mime, /In-Reply-To/);
 });
 
-test('run continues on the next page in a later run', () => {
-  const { code, props, gmail } = setup({
-    messages: [message('a'), message('b')],
-    pages: { '': ['a'], p2: ['b'] },
-  });
-  code.run();
-  assert.equal(props.page, 'p2');
-  assert.ok(props.scan_after);
-  code.run();
-  assert.ok(gmail.calls.some((c) => c.endsWith('&pageToken=p2')));
-  assert.equal(gmail.sent.length, 2);
-  assert.equal(props.page, undefined);
-  assert.equal(props.scan_after, undefined);
-});
-
-test('run restarts the scan when the saved page token expired', () => {
-  const { code, props, gmail } = setup({
-    messages: [message('a')],
-    props: { page: 'stale', scan_after: String(Date.now() - 60 * MIN), scan_began: String(Date.now()) },
-  });
-  code.run();
-  assert.equal(gmail.sent.length, 0);
-  assert.equal(props.page, undefined);
-  assert.equal(props.scan_after, undefined);
-  code.run();
-  assert.equal(gmail.sent.length, 1);
-});
-
-test('run handles at most 12 messages per run and resumes on the same page', () => {
-  const messages = Array.from({ length: 15 }, (_, i) => message('m' + i));
+test('run handles at most 12 messages per run and keeps the rest queued in order', () => {
+  const messages = Array.from({ length: 15 }, (_, i) => message('m' + String(i).padStart(2, '0')));
   const { code, props, gmail } = setup({ messages });
   code.run();
   assert.equal(gmail.sent.length, 12);
-  assert.ok(props.scan_after);
+  assert.deepEqual(Object.keys(props).filter((k) => k.startsWith('q_')).sort(), ['q_m12', 'q_m13', 'q_m14']);
   code.run();
   assert.equal(gmail.sent.length, 15);
-  assert.equal(props.scan_after, undefined);
+  assert.deepEqual(gmail.sent.map((s) => s.threadId), messages.map((m) => m.threadId));
 });
 
 test('run prunes handled-message marks older than 3 days', () => {
   const { code, props } = setup({
-    pages: { '': [] },
+    history: { '': [] },
     props: { m_old: String(Date.now() - 4 * 864e5), m_recent: String(Date.now() - 864e5), f_x: '2' },
   });
   code.run();
   assert.equal(props.m_old, undefined);
   assert.ok(props.m_recent);
   assert.equal(props.f_x, '2');
+});
+
+// ---------- run: agent/forward ----------
+
+const labels = [{ id: 'Label_b', name: 'agent/blocked' }, { id: 'Label_r', name: 'agent/forward' }];
+
+test('run forwards held mail once agent/forward is put on its thread', () => {
+  const held = message('held', { subject: 'Password reset', threadId: 't', labelIds: ['INBOX', 'Label_b', 'Label_r'] });
+  const other = message('other', { threadId: 't', labelIds: ['INBOX', 'Label_r'] });
+  const mine = message('mine', { threadId: 't', labelIds: ['SENT', 'Label_r'] });
+  const { code, props, gmail } = setup({
+    messages: [held, other, mine],
+    labels,
+    history: { '': [labelled(held, ['Label_r']), labelled(other, ['Label_r']), labelled(mine, ['Label_r'])] },
+  });
+  code.run();
+  assert.equal(sentOnly(gmail).length, 1);
+  assert.match(gmail.sent[0].mime, /Subject: Password reset/);
+  assert.deepEqual(gmail.modified, [{ id: 'held', removeLabelIds: ['Label_b'] }]);
+  assert.deepEqual(gmail.threadsModified, [{ threadId: 't', removeLabelIds: ['Label_r'] }]);
+  assert.equal(props.r_t, undefined);
+  assert.ok(props.m_held);
+});
+
+test('run forwards the newest incoming message of a released thread with nothing held', () => {
+  const first = message('first', { threadId: 't', labelIds: ['INBOX', 'Label_r'] });
+  const last = message('last', { subject: 'Weekly deals', threadId: 't', labelIds: ['CATEGORY_PROMOTIONS', 'Label_r'] });
+  const { code, gmail } = setup({
+    messages: [first, last],
+    labels,
+    props: { SKIP_LABELS: 'promotions' },
+    history: { '': [labelled(last, ['Label_r'])] },
+  });
+  code.run();
+  assert.equal(sentOnly(gmail).length, 1);
+  assert.match(gmail.sent[0].mime, /Subject: Weekly deals/);
+  assert.equal(gmail.modified.length, 0);
+});
+
+test('run ignores other labels being added and drops a release for a deleted thread', () => {
+  const a = message('a', { labelIds: ['INBOX'] });
+  const { code, props, gmail } = setup({
+    messages: [a],
+    labels,
+    history: { '': [labelled(a, ['STARRED']), labelled({ id: 'x', threadId: 'gone' }, ['Label_r'])] },
+  });
+  code.run();
+  assert.equal(gmail.sent.length, 0);
+  assert.equal(props.r_gone, undefined);
+  assert.ok(!props.r_t_a);
+});
+
+test('run forwards a message once when it arrives and is released in the same run', () => {
+  const b = message('b', { threadId: 't', labelIds: ['INBOX'] });
+  const { code, gmail } = setup({ messages: [b], labels, history: { '': [added(b), labelled(b, ['Label_r'])] } });
+  code.run();
+  assert.equal(sentOnly(gmail).length, 1);
+  assert.equal(gmail.modified.length, 0);
+});
+
+test('run resumes a failed release with the messages it had picked, not the newest one', () => {
+  const held = message('held', { subject: 'Password reset', threadId: 't', labelIds: ['INBOX', 'Label_b', 'Label_r'] });
+  const later = message('later', { subject: 'Later reply', threadId: 't', labelIds: ['INBOX', 'Label_r'] });
+  const { code, props, gmail } = setup({
+    messages: [held, later],
+    labels,
+    history: { '': [labelled(held, ['Label_r'])] },
+    props: { m_later: String(Date.now()) },
+  });
+  const fetch = code.UrlFetchApp.fetch;
+  let fail = true;
+  code.UrlFetchApp.fetch = (url, options) => {
+    if (fail && url.endsWith('/threads/t/modify')) {
+      fail = false;
+      return reply(503, 'Backend Error');
+    }
+    return fetch(url, options);
+  };
+  assert.throws(() => code.run(), /Gmail API 503/);
+  assert.equal(props.r_t, '[]');
+  code.run();
+  assert.deepEqual(sentOnly(gmail).map((s) => s.mime.match(/Subject: (.+)\r\n/)[1]), ['Password reset']);
+  assert.equal(props.r_t, undefined);
+  assert.deepEqual(gmail.threadsModified, [{ threadId: 't', removeLabelIds: ['Label_r'] }]);
+});
+
+test('run continues a long resync over later runs instead of dropping older mail', () => {
+  const ids = Array.from({ length: 7 }, (_, i) => 'r' + i); // newest first, as search lists them
+  const pages = Object.fromEntries(ids.map((id, i) => [i ? 'p' + i : '', [id]]));
+  const { code, props, gmail } = setup({ messages: ids.map((id) => message(id)), history: 404, pages });
+  code.run();
+  assert.ok(props.resync_page);
+  assert.equal(props.history_id, '200');
+  const fetch = code.UrlFetchApp.fetch; // the new history id is valid
+  code.UrlFetchApp.fetch = (url, options) => (url.includes('/history?') ? reply(200, { historyId: '200' }) : fetch(url, options));
+  code.run();
+  assert.equal(props.resync_page, undefined);
+  assert.equal(props.resync_after, undefined);
+  while (Object.keys(props).some((k) => k.startsWith('q_'))) code.run();
+  assert.deepEqual(sentOnly(gmail).map((s) => s.threadId).sort(), ids.map((id) => 't_' + id).sort());
 });

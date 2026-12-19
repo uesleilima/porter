@@ -6,7 +6,7 @@ const source = readFileSync(path.join(__dirname, '../code.js'), 'utf8');
 
 // Top-level consts are not globals in a vm script, so expose the ones tests use.
 const exportsSnippet = `
-;Object.assign(this, { norm, htmlToText, address, inList, parseList, angleId, OTP, LINK });
+;Object.assign(this, { norm, htmlToText, address, inList, parseList, parseLabels, angleId, withOrigin, OTP, LINK });
 `;
 
 const bytes = (data) => (typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data));

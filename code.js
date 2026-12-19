@@ -1,21 +1,26 @@
 /**
  * Porter forwards approved email to the assistant mailbox. Runs on the MAIN account.
- *   configure(dest, own?, onlyFrom?) -> saves email settings in Script Properties
- *   test()                           -> logs what would be forwarded or blocked (sends nothing)
- *   install()                        -> starts forwarding new emails every 5 minutes
- *   uninstall()                      -> stops forwarding (removes the trigger, keeps settings)
- *   run()                            -> trigger handler: forwards or labels new emails
+ *   configure(dest, own?, onlyFrom?, skipLabels?) -> saves email settings in Script Properties
+ *   test()      -> logs what would be forwarded or blocked (sends nothing)
+ *   install()   -> starts forwarding new emails every 5 minutes
+ *   uninstall() -> stops forwarding (removes the trigger, keeps settings)
+ *   run()       -> trigger handler: forwards or labels new emails
  *
  * Script Properties (Project Settings -> Script Properties, or configure()):
  *   DEST_EMAIL  (required) destination assistant email
  *   OWN_EMAILS  (optional) comma-separated own addresses/domains to skip (auto-includes owner + DEST_EMAIL)
  *   ONLY_FROM   (optional) comma-separated allowlist of sender emails/domains
+ *   SKIP_LABELS (optional) comma-separated Gmail categories or label ids to leave alone (promotions, social, Label_12)
  *
  * Each approved email keeps the original HTML layout when the message has one,
+ * starts with a short block naming the original sender, recipients, and date,
  * and arrives with the raw message attached as original.eml
  * (From, Message-ID, and attachments preserved). The forward also copies
  * In-Reply-To and References from the original, and is sent into that same
  * thread, so a later reply chains back to this conversation.
+ *
+ * Labels on the main account: agent/blocked (held back), agent/failed (gave up
+ * after retries). Put agent/forward on a thread to forward its held message anyway.
  */
 const BLOCKED_SENDERS = [
   'accounts.google.com', 'noreply-accounts@google.com',
@@ -29,6 +34,9 @@ const SUBJECT_ONLY = [ // broad keywords: subject-only so footers don't block re
   /\b(?<!information |cyber |national |social |homeland |food |job )security(?! (?:lead|engineer|architect|analyst|manager|officer|specialist|researcher|conference|summit))\b/,
   /\b(seguranca|password|senha|palavra passe|wachtwoord\w*)\b|beveiliging\w*/, // also inside compounds: accountbeveiligingswaarschuwing
   /\b(verif\w*|authenti\w*|autentic\w*|login|log in|sign in|inloggen|passkeys?|chaves? de acesso|otp|2fa|mfa)\b/,
+  /\b(sicherheits?\w*|passwort\w*|kennwort\w*)\b/, // German; compounds such as arbeitssicherheit have no boundary
+  /\b(seguridad(?! social)|contrasena\w*|inicio de sesion|iniciar sesion)\b/, // Spanish
+  /\b(securite(?! sociale| routiere)|mot de passe)\b/, // French
 ];
 
 const ANYWHERE = [
@@ -52,19 +60,37 @@ const ANYWHERE = [
   /\b((verdachte|ongebruikelijke) (activiteit|aanmelding|inlogpoging)|inlog(link|poging)|magische link)\b/,
   /\b((toegangs|beveiligings|wachtwoord)sleutel|tweestapsverificatie|twee ?factor\w*|digid)\b/,
   /\bbevestig (je|jouw|uw) (e ?mail\w*|identiteit|account)\b/,
+  // German
+  /\b(bestatigungs|sicherheits|verifizierungs|anmelde|zugangs|einmal|wiederherstellungs)codes?\b|\beinmal ?passw\w*\b/,
+  /\b((passwort|kennwort) (zurucksetzen|vergessen|andern)|(ihr|dein) (passwort|kennwort) (wurde |ist )?(geandert|zuruckgesetzt))\b/,
+  /\b(neue anmeldung|anmeldeversuch\w*|anmeldelink|(verdachtige|ungewohnliche) (aktivitat|anmeldung\w*))\b/,
+  /\b(zwei ?faktor\w*|2 faktor\w*|zweistufige (verifizierung|authentifizierung|anmeldung)|bestatige(n sie ihre| deine) (e ?mail\w*|identitat|konto)|konto (wurde )?gesperrt|kontowiederherstellung)\b/,
+  // Spanish
+  /\bcodigo (?:de )?(?:verificacion|seguridad|acceso|confirmacion|autenticacion|recuperacion|inicio de sesion|un solo uso)\b/,
+  /\b((restablec\w*|cambi\w*|olvid\w*|recuper\w*) (de )?((tu|su|la) )*contrasena|contrasena (temporal|cambiada|actualizada|restablecida))\b/,
+  /\b(nuevo inicio de sesion|inicio de sesion (nuevo|sospechoso|inusual)|intento de inicio de sesion|actividad (sospechosa|inusual))\b/,
+  /\b((verific|confirm)\w* (tu|su) (identidad|correo|cuenta)|(autenticacion|verificacion) en dos (pasos|factores)|cuenta bloqueada|enlace (magico|de acceso))\b/,
+  // French
+  /\bcode (de verification|de securite|d acces|de confirmation|d authentification|de connexion|a usage unique|temporaire)\b/,
+  /\b((reinitialis\w*|modifi\w*|chang\w*|oubli\w*|recuper\w*) ((de|du|le|la|votre|ton|mon) )*mot de passe|mot de passe (a ete |est )?(temporaire|oublie|modifie|reinitialise|change|a usage unique))\b/,
+  /\b(nouvelle connexion|tentative de connexion|(connexion|activite) (suspecte|inhabituelle)|lien (de connexion|magique))\b/,
+  /\b((verifiez|confirmez|verifier|confirmer) (votre|ton|ta) (identite|adresse (e ?mail|electronique)|e ?mail|compte)|double authentification|authentification a (deux|2) facteurs|validation en deux etapes|compte (bloque|verrouille))\b/,
 ];
 
 // 4 to 8 digit number (excluding years) near "code", "código", "pin"...
-const CODE_WORD = String.raw`(?:(?<!postal |zip |area |country |promo |discount |coupon |voucher |gift |referral |qr |bar |product |item |order |tracking |color |met de |met )code|(?:verificatie|beveiligings|inlog|toegangs|bevestigings|aanmeld|herstel)code|codigo(?! (?:postal|de rastre\w*|de barras|do pedido|promocional|de desconto))|passcode|pin|otp)`;
+const CODE_COMPOUND = String.raw`(?:verificatie|beveiligings|inlog|toegangs|bevestigings|aanmeld|herstel|bestatigungs|sicherheits|verifizierungs|anmelde|zugangs|einmal)code`;
+const CODE_WORD = String.raw`(?:(?<!postal |zip |area |country |promo |discount |coupon |voucher |gift |referral |qr |bar |product |item |order |tracking |color |met de |met )code(?! (?:postal|promo\w*|de (?:reduction|reduc|parrainage|suivi)|client|article|produit))|${CODE_COMPOUND}|codigo(?! (?:postal|de rastre\w*|de barras|do pedido|del pedido|de pedido|de seguimiento|de envio|promocional|de desconto|de descuento|de cupon))|passcode|pin|otp)`;
 const DIGITS = String.raw`(?!(?:19|20)\d\d\b)(?:\d{3} \d{3}|\d{4,8})`;
 const OTP = [
   new RegExp(String.raw`\b${CODE_WORD}\b.{0,35}?\b${DIGITS}\b`),
-  new RegExp(String.raw`\b${DIGITS}\b(?:\s+(?:is|e)\s+(?:(?:your|the|uw|je|o|seu)\s+){1,2}(?:\w+\s+){0,2})?\s*\b(?:(?:verification|security|login|sign in|access|one time|auth\w*|verificatie|inlog|beveiliging\w*|verificacao|seguranca|acesso)\s+code|(?:verificatie|beveiligings|inlog|toegangs|bevestigings|aanmeld|herstel)code|codigo(?:\s+de\s+\w+)?|passcode|pin|otp)\b`),
+  new RegExp(String.raw`\b${DIGITS}\b(?:\s+(?:is|e)\s+(?:(?:your|the|uw|je|o|seu)\s+){1,2}(?:\w+\s+){0,2})?\s*\b(?:(?:verification|security|login|sign in|access|one time|auth\w*|verificatie|inlog|beveiliging\w*|verificacao|seguranca|acesso)\s+code|${CODE_COMPOUND}|codigo(?:\s+de\s+\w+)?|passcode|pin|otp)\b`),
+  // "482910 is your Acme code", "482910 est votre code"
+  new RegExp(String.raw`\b${DIGITS}\s+(?:is|e|es|est|ist)\s+(?:(?:your|the|uw|je|o|seu|tu|su|el|votre|ton|le|ihr|dein|der)\s+){1,2}(?:\w+\s+){0,2}?${CODE_WORD}\b`),
 ];
 
 // "we never ask you to reveal security codes" is a footer, not a code.
-const FOOTER_PHRASE = /\b(?:security (?:code|password|passcode|pin)s?|beveiligings ?codes?|verificatie ?codes?|codigos? de (?:seguranca|verificacao|acesso))\b/;
-const FOOTER_NEGATION = /\b(?:never|nooit|nunca|jamais|do not|don t|niet vragen|vraag\w* (?:\w+ ){0,3}niet)\b/;
+const FOOTER_PHRASE = /\b(?:security (?:code|password|passcode|pin)s?|beveiligings ?codes?|verificatie ?codes?|codigos? de (?:seguranca|verificacao|acesso|seguridad|verificacion|acceso)|codes? de (?:securite|verification)|(?:sicherheits|bestatigungs)codes?)\b/;
+const FOOTER_NEGATION = /\b(?:never|nooit|nunca|jamais|niemals|nie|do not|don t|niet vragen|vraag\w* (?:\w+ ){0,3}niet)\b/;
 
 function isFooterWarning(text, index, matchText) {
   if (!FOOTER_PHRASE.test(matchText)) return false;
@@ -92,12 +118,35 @@ const norm = (s) => String(s || '')
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-const htmlToText = (h) => String(h || '')
+// A decoded < or > must not open a fake tag.
+const charRef = (n) => (n > 0 && n <= 0x10ffff && n !== 60 && n !== 62 ? String.fromCodePoint(n) : ' ');
+
+// One digit per element, as in OTP boxes: <td>4</td><td>8</td>... reads as 48...
+function joinDigitCells(html) {
+  const tokens = html.split(/(<[^>]*>)/); // even indexes are text, odd are tags
+  let run = [];
+  const flush = () => {
+    if (run.length >= 4 && run.length <= 8) {
+      tokens[run[0]] = ' ' + run.map((i) => tokens[i].trim()).join('') + ' ';
+      run.slice(1).forEach((i) => { tokens[i] = ''; });
+    }
+    run = [];
+  };
+  for (let i = 0; i < tokens.length; i += 2) {
+    if (/^\s*\d\s*$/.test(tokens[i])) run.push(i);
+    else if (tokens[i].trim()) flush();
+  }
+  flush();
+  return tokens.join('');
+}
+
+const htmlToText = (h) => joinDigitCells(String(h || '')
   .replace(/<(style|script)\b[\s\S]*?<\/\1>|<!--[\s\S]*?-->/gi, ' ')
-  .replace(/<[^>]+>/g, ' ')
   .replace(/&([a-z])(acute|grave|circ|tilde|cedil|uml);/gi, '$1')
-  .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n))
-  .replace(/&[a-z]+;/gi, ' ');
+  .replace(/&#x([0-9a-f]+);/gi, (_, n) => charRef(parseInt(n, 16)))
+  .replace(/&#(\d+);/g, (_, n) => charRef(Number(n)))
+  .replace(/&[a-z]+;/gi, ' '))
+  .replace(/<[^>]+>/g, ' ');
 
 const address = (from) => {
   const m = String(from).match(/<([^<>]+)>\s*$/);
@@ -111,6 +160,19 @@ const parseList = (val) => String(val || '')
   .split(',')
   .map((s) => s.trim().toLowerCase())
   .filter(Boolean);
+
+const CATEGORIES = ['personal', 'social', 'promotions', 'updates', 'forums'];
+
+// "promotions" -> CATEGORY_PROMOTIONS, "label_12" -> Label_12, "inbox" -> INBOX.
+const parseLabels = (val) => String(val || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
+  .map((s) => {
+    if (CATEGORIES.includes(s.toLowerCase())) return 'CATEGORY_' + s.toUpperCase();
+    if (/^label_/i.test(s)) return 'Label_' + s.slice(6);
+    return s.toUpperCase();
+  });
 
 /** Loads forwarding config from Script Properties. */
 function getConfig() {
@@ -131,11 +193,12 @@ function getConfig() {
     dest.toLowerCase(),
   ])];
   const onlyFrom = parseList(props.ONLY_FROM);
-  return { dest, own, onlyFrom };
+  const skipLabels = parseLabels(props.SKIP_LABELS);
+  return { dest, own, onlyFrom, skipLabels };
 }
 
 /** Saves email forwarding settings to Script Properties. */
-function configure(destEmail, ownEmails = '', onlyFrom = '') {
+function configure(destEmail, ownEmails = '', onlyFrom = '', skipLabels) {
   const dest = String(destEmail || '').trim();
   if (!dest) throw new Error('destEmail is required');
   const props = PropertiesService.getScriptProperties();
@@ -148,6 +211,7 @@ function configure(destEmail, ownEmails = '', onlyFrom = '') {
   };
   setOrClear('OWN_EMAILS', ownEmails);
   setOrClear('ONLY_FROM', onlyFrom);
+  setOrClear('SKIP_LABELS', skipLabels);
   return getConfig();
 }
 
@@ -184,6 +248,17 @@ function classify({ from, subject, plain, html }, { own = [], onlyFrom = [] } = 
 
 // ---------- Gmail ----------
 const DAY = 864e5;
+const OVERLAP = 10 * 60 * 1000;
+const BATCH = 12;
+const MAX_ATTEMPTS = 5;
+// base64 adds a third, so a bigger original.eml would push the forward past Gmail's 25 MB limit.
+const MAX_EML_BYTES = 15 * 1024 * 1024;
+const LABELS = { blocked: 'agent/blocked', failed: 'agent/failed', release: 'agent/forward' };
+const SYSTEM_SKIP = ['SENT', 'DRAFT', 'CHAT', 'SPAM', 'TRASH'];
+const EXCLUDE_QUERY = '-in:sent -in:drafts -in:chats';
+
+const isSkipped = (labelIds, cfg) => (labelIds || [])
+  .some((l) => SYSTEM_SKIP.includes(l) || ((cfg && cfg.skipLabels) || []).includes(l));
 
 const verdict = (msg, cfg) => classify({
   from: msg.getFrom(), subject: msg.getSubject(),
@@ -270,12 +345,13 @@ function textPart(type, text) {
 // GmailApp.sendEmail cannot set In-Reply-To or References, and it always
 // starts a new thread. The raw send keeps the original Message-ID chain and
 // files the sent copy in the original thread.
-function buildForwardMime({ to, subject, plain, html, messageId, references, emlBytes }) {
+function buildForwardMime({ to, subject, plain, html, messageId, references, originalFrom, emlBytes }) {
   const mixed = 'mix_' + Utilities.getUuid();
   const headers = ['MIME-Version: 1.0', 'To: ' + to, headerLine('Subject', subject)];
   if (messageId) headers.push('In-Reply-To: ' + messageId);
   const folded = foldHeader('References', references);
   if (folded) headers.push(folded);
+  if (originalFrom) headers.push(headerLine('X-Porter-Original-From', originalFrom));
   headers.push('Content-Type: multipart/mixed; boundary="' + mixed + '"');
 
   const lines = [headers.join('\r\n'), '', '--' + mixed];
@@ -293,14 +369,16 @@ function buildForwardMime({ to, subject, plain, html, messageId, references, eml
   } else {
     lines.push(textPart('text/plain', plain));
   }
-  lines.push('--' + mixed);
-  lines.push([
-    'Content-Type: message/rfc822; name="original.eml"',
-    'Content-Disposition: attachment; filename="original.eml"',
-    'Content-Transfer-Encoding: base64',
-    '',
-    b64Lines(emlBytes),
-  ].join('\r\n'));
+  if (emlBytes) {
+    lines.push('--' + mixed);
+    lines.push([
+      'Content-Type: message/rfc822; name="original.eml"',
+      'Content-Disposition: attachment; filename="original.eml"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      b64Lines(emlBytes),
+    ].join('\r\n'));
+  }
   lines.push('--' + mixed + '--', '');
   return lines.join('\r\n');
 }
@@ -332,26 +410,58 @@ function sendRaw(raw, threadId) {
   }
 }
 
-function forward(msg, dest) {
+// Who wrote the mail, at the top of the forward, so the assistant does not have to open original.eml.
+function originLines(msg, note) {
+  const lines = ['---------- Forwarded by Porter ----------'];
+  [
+    ['From', msg.getFrom()],
+    ['To', msg.getHeader('To')],
+    ['Cc', msg.getHeader('Cc')],
+    ['Date', msg.getHeader('Date')],
+    ['Subject', msg.getSubject()],
+  ].forEach(([name, value]) => {
+    const clean = String(value || '').replace(/\s+/g, ' ').trim();
+    if (clean) lines.push(name + ': ' + clean);
+  });
+  if (note) lines.push(note);
+  return lines;
+}
+
+const escapeHtml = (s) => String(s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+function withOrigin(html, lines) {
+  const block = '<div style="font:12px/1.4 sans-serif;color:#555;border-bottom:1px solid #ddd;'
+    + 'padding-bottom:8px;margin-bottom:12px">' + lines.map(escapeHtml).join('<br>') + '</div>';
+  return /<body\b[^>]*>/i.test(html) ? html.replace(/<body\b[^>]*>/i, (tag) => tag + block) : block + html;
+}
+
+function forward(msg, dest, size) {
   const to = String(dest || '').replace(/[\r\n]/g, '').trim();
   if (!to) throw new Error('Missing destination');
   const subject = String(msg.getSubject() || '').slice(0, 250);
-  const plain = msg.getPlainBody().slice(0, 50000);
   const htmlBody = msg.getBody() || '';
   // Plain body is the text fallback. HTML keeps tables, bold, links, and hosted images.
   const html = htmlBody.length <= 200000 && /<\/?[a-z]/i.test(htmlBody) ? htmlBody : '';
   const messageId = angleId(msg.getHeader('Message-ID') || msg.getHeader('Message-Id'));
   const references = referenceIds(msg.getHeader('References'), messageId).join(' ');
-  const emlBytes = typeof msg.getRawBytes === 'function'
-    ? msg.getRawBytes()
-    : Utilities.newBlob(msg.getRawContent(), 'message/rfc822', 'original.eml').getBytes();
+  const attach = !(Number(size) > MAX_EML_BYTES);
+  const note = attach ? '' : `original.eml omitted: the message is ${(Number(size) / 1048576).toFixed(1)} MB. Open it in the main mailbox.`;
+  const origin = originLines(msg, note);
+  let emlBytes = null;
+  if (attach) {
+    emlBytes = typeof msg.getRawBytes === 'function'
+      ? msg.getRawBytes()
+      : Utilities.newBlob(msg.getRawContent(), 'message/rfc822', 'original.eml').getBytes();
+  }
   const raw = buildForwardMime({
     to,
     subject: subject || '(no subject)',
-    plain,
-    html,
+    plain: origin.join('\n') + '\n\n' + msg.getPlainBody().slice(0, 50000),
+    html: html ? withOrigin(html, origin) : '',
     messageId,
     references,
+    originalFrom: msg.getFrom(),
     emlBytes,
   });
   const threadId = messageId && subject ? String(msg.getThread().getId() || '') : '';
@@ -365,8 +475,8 @@ function test() {
     console.log(line);
     lines.push(line);
   };
-  const items = (listMessages('newer_than:14d', '', 100) || {}).messages || [];
-  let skippedOwn = 0;
+  const items = (listMessages('newer_than:14d ' + EXCLUDE_QUERY, '', 100) || {}).messages || [];
+  let skipped = 0;
   let checked = 0;
   items.forEach((item) => {
     let full;
@@ -377,8 +487,8 @@ function test() {
       throw e;
     }
     const msg = toMessage(item.id, full);
-    if ((full.labelIds || []).includes('DRAFT') || inList(address(msg.getFrom()), cfg.own)) {
-      skippedOwn++;
+    if (isSkipped(full.labelIds, cfg) || inList(address(msg.getFrom()), cfg.own)) {
+      skipped++;
       return;
     }
     checked++;
@@ -386,25 +496,27 @@ function test() {
     log(`${reason ? `BLOCK (${reason})` : 'FORWARD'} | ${msg.getFrom()} | ${msg.getSubject()}`);
   });
   if (!checked) {
-    log(`No eligible emails in the last 14 days (total messages=${items.length}, skipped own=${skippedOwn}).`);
+    log(`No eligible emails in the last 14 days (total messages=${items.length}, skipped=${skipped}).`);
     log(`Synthetic block test: ${classify({ from: 'noreply@example.com', subject: 'Your login code', plain: 'Use code 482910 to sign in', html: '' })}`);
     log(`Synthetic forward test: ${classify({ from: 'billing@example.com', subject: 'Your monthly invoice', plain: 'Please find your summary attached.', html: '' }) || 'FORWARD'}`);
   }
   return lines;
 }
 
+// Run state kept in Script Properties. q_<id> queued, m_<id> done, f_<key> failures, r_<threadId> release.
+// LEGACY_KEYS are the time cursor from before the History API.
+const LEGACY_KEYS = ['start', 'last', 'scanned', 'scan_after', 'scan_began', 'page'];
+const STATE_KEYS = [...LEGACY_KEYS, 'history_id', 'history_page', 'synced', 'resync_after', 'resync_page', 'resync_seq'];
+
 function install() {
   getConfig(); // fail fast if DEST_EMAIL is not configured
   const props = PropertiesService.getScriptProperties();
   Object.keys(props.getProperties()).forEach((key) => {
-    if (key === 'start' || key === 'last' || key === 'scanned' || key === 'scan_after'
-      || key === 'scan_began' || key === 'page' || key.startsWith('m_') || key.startsWith('f_')) {
-      props.deleteProperty(key);
-    }
+    if (STATE_KEYS.includes(key) || /^(?:[mfqr]|label)_/.test(key)) props.deleteProperty(key);
   });
-  const now = Date.now();
-  props.setProperty('start', String(now));
-  props.setProperty('scanned', String(now));
+  props.setProperty('history_id', String(gmailApi('/profile').historyId));
+  props.setProperty('synced', String(Date.now()));
+  labelId(props, LABELS.release); // create it now so it can be applied by hand
   uninstall();
   ScriptApp.newTrigger('run').timeBased().everyMinutes(5).create();
 }
@@ -430,6 +542,12 @@ function gmailApi(path, options) {
   err.code = code;
   throw err;
 }
+
+const gmailPost = (path, body) => gmailApi(path, {
+  method: 'post',
+  contentType: 'application/json',
+  payload: JSON.stringify(body),
+});
 
 function decodeWebSafe(data) {
   const raw = String(data || '').replace(/\s/g, '');
@@ -510,86 +628,271 @@ function toMessage(id, full) {
   });
 }
 
-// Auth and quota failures must not count as a bad message, or the backlog gets skipped.
+// Auth, quota, and server failures must not count as a bad message, or the backlog gets skipped.
 function isRetryStop(err) {
   const code = err && err.code;
-  if (code === 401 || code === 403 || code === 429 || code === 500 || code === 503) return true;
+  if ([401, 403, 429, 500, 502, 503, 504].includes(code)) return true;
   const text = String((err && err.message) || err);
   return /permissions are not sufficient|Authorization is required|too many times|Login Required|Invalid Credentials/.test(text);
 }
 
-function blockedLabelId(props) {
-  const cached = props.getProperty('label_blocked');
+const labelKey = (name) => 'label_' + name.split('/').pop();
+
+/** Returns the id of a Porter label, creating it unless `create` is false (then '' when missing). */
+function labelId(props, name, create = true) {
+  const cached = props.getProperty(labelKey(name));
   if (cached) return cached;
-  const found = (gmailApi('/labels').labels || []).find((label) => label.name === 'agent/blocked');
-  const created = found || gmailApi('/labels', {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify({
-      name: 'agent/blocked',
-      labelListVisibility: 'labelShow',
-      messageListVisibility: 'show',
-    }),
+  const labels = gmailApi('/labels').labels || [];
+  Object.values(LABELS).forEach((n) => {
+    const found = labels.find((label) => label.name === n);
+    if (found) props.setProperty(labelKey(n), found.id);
   });
-  props.setProperty('label_blocked', created.id);
-  return created.id;
+  let id = props.getProperty(labelKey(name));
+  if (!id && create) {
+    id = gmailPost('/labels', { name, labelListVisibility: 'labelShow', messageListVisibility: 'show' }).id;
+    props.setProperty(labelKey(name), id);
+  }
+  return id || '';
 }
 
-function markBlocked(props, threadId) {
-  const id = blockedLabelId(props);
+// Labels go on the message, so a release can tell the held message from the rest of its thread.
+function labelMessage(props, id, name) {
   try {
-    gmailApi('/threads/' + threadId + '/modify', {
-      method: 'post',
-      contentType: 'application/json',
-      payload: JSON.stringify({ addLabelIds: [id] }),
-    });
+    gmailPost('/messages/' + id + '/modify', { addLabelIds: [labelId(props, name)] });
   } catch (e) {
-    if (e.code === 400 || e.code === 404) props.deleteProperty('label_blocked');
+    if (e.code === 400 || e.code === 404) props.deleteProperty(labelKey(name));
     throw e;
   }
 }
 
-function handleMessage(id, cfg, props, since, now) {
-  const key = 'm_' + id;
-  if (props.getProperty(key)) return 'skip';
+function done(props, id, now) {
+  props.setProperty('m_' + id, String(now));
+  props.deleteProperty('q_' + id);
+  props.deleteProperty('f_' + id);
+}
+
+function enqueue(props, known, id, seq) {
+  if (!id || known['m_' + id] || known['q_' + id]) return;
+  known['q_' + id] = String(seq);
+  props.setProperty('q_' + id, String(seq));
+}
+
+/** Runs `work`. A failure is retried on later runs, MAX_ATTEMPTS times in all, then `giveUp` runs. */
+function attempt(props, failKey, work, finish, giveUp) {
+  try {
+    work();
+    finish();
+    return 'ok';
+  } catch (e) {
+    if (isRetryStop(e)) throw e;
+    console.error(failKey, e);
+    const attempts = Number(props.getProperty(failKey) || 0) + 1;
+    if (attempts < MAX_ATTEMPTS) {
+      props.setProperty(failKey, String(attempts));
+      return 'fail';
+    }
+    console.error('stopped retrying ' + failKey);
+    try {
+      giveUp();
+    } catch (err) {
+      if (isRetryStop(err)) throw err;
+      console.error(err);
+    }
+    finish();
+    return 'giveup';
+  }
+}
+
+function handleMessage(id, cfg, props, now) {
   let full;
   try {
     full = gmailApi('/messages/' + id + '?format=full');
   } catch (e) {
     if (e.code === 404) {
-      props.setProperty(key, String(now));
+      done(props, id, now);
       return 'gone';
     }
     throw e;
   }
   const msg = toMessage(id, full);
-  const draft = (full.labelIds || []).includes('DRAFT');
-  if ((Number(full.internalDate) || 0) < since || draft || inList(address(msg.getFrom()), cfg.own)) {
-    props.setProperty(key, String(now));
+  if (isSkipped(full.labelIds, cfg) || inList(address(msg.getFrom()), cfg.own)) {
+    done(props, id, now);
     return 'ignore';
   }
-  try {
+  return attempt(props, 'f_' + id, () => {
     const reason = verdict(msg, cfg);
     if (reason) {
-      markBlocked(props, full.threadId);
+      labelMessage(props, id, LABELS.blocked);
       console.log(`BLOCK (${reason}) | ${msg.getFrom()} | ${msg.getSubject()}`);
-    } else forward(msg, cfg.dest);
-    props.setProperty(key, String(now));
-    props.deleteProperty('f_' + id);
-    return 'ok';
-  } catch (e) {
-    if (isRetryStop(e)) throw e;
-    const attempts = Number(props.getProperty('f_' + id) || 0) + 1;
-    console.error(id, e);
-    if (attempts >= 5) {
-      props.setProperty(key, String(now));
-      props.deleteProperty('f_' + id);
-      console.error('stopped retrying ' + id);
-      return 'giveup';
+    } else forward(msg, cfg.dest, full.sizeEstimate);
+  }, () => done(props, id, now), () => labelMessage(props, id, LABELS.failed));
+}
+
+// agent/forward was put on a thread by hand: forward its held messages, or else its newest incoming one.
+// The picked ids are saved in r_<threadId>, so a retry finishes the same messages and nothing else.
+function releaseThread(threadId, cfg, props, now) {
+  const key = 'r_' + threadId;
+  const finish = () => {
+    props.deleteProperty(key);
+    props.deleteProperty('f_' + key);
+  };
+  const held = [labelId(props, LABELS.blocked, false), labelId(props, LABELS.failed, false)].filter(Boolean);
+  const saved = props.getProperty(key);
+  let ids = saved && saved[0] === '[' ? JSON.parse(saved) : null;
+  if (!ids) {
+    let thread;
+    try {
+      thread = gmailApi('/threads/' + threadId + '?format=minimal');
+    } catch (e) {
+      if (e.code === 404) {
+        finish();
+        return 1;
+      }
+      throw e;
     }
-    props.setProperty('f_' + id, String(attempts));
-    return 'fail';
+    const incoming = (thread.messages || []).filter((m) => !(m.labelIds || []).some((l) => SYSTEM_SKIP.includes(l)));
+    const marked = incoming.filter((m) => (m.labelIds || []).some((l) => held.includes(l)));
+    ids = (marked.length ? marked : incoming.slice(-1)).map((m) => m.id);
+    props.setProperty(key, JSON.stringify(ids));
   }
+  const count = Math.max(ids.length, 1);
+  attempt(props, 'f_' + key, () => {
+    while (ids.length) {
+      const id = ids[0];
+      let full = null;
+      try {
+        full = gmailApi('/messages/' + id + '?format=full');
+      } catch (e) {
+        if (e.code !== 404) throw e;
+      }
+      if (full) {
+        const msg = toMessage(id, full);
+        if (!inList(address(msg.getFrom()), cfg.own)) forward(msg, cfg.dest, full.sizeEstimate);
+        const remove = (full.labelIds || []).filter((l) => held.includes(l));
+        if (remove.length) gmailPost('/messages/' + id + '/modify', { removeLabelIds: remove });
+        console.log(`RELEASE | ${msg.getFrom()} | ${msg.getSubject()}`);
+      }
+      done(props, id, now);
+      ids.shift();
+      props.setProperty(key, JSON.stringify(ids));
+    }
+    gmailPost('/threads/' + threadId + '/modify', { removeLabelIds: [labelId(props, LABELS.release)] });
+  }, finish, () => {});
+  return count;
+}
+
+// Without a usable historyId (the first run after upgrading from the time cursor, or an id
+// Gmail no longer keeps), new mail is found by search from `since`, a few pages per run.
+function startResync(props, since, now) {
+  props.setProperty('history_id', String(gmailApi('/profile').historyId)); // first, so nothing lands in the gap
+  props.setProperty('synced', String(now));
+  props.deleteProperty('history_page');
+  props.setProperty('resync_after', String(Math.floor(since / 1000)));
+  props.setProperty('resync_seq', String(now));
+  props.deleteProperty('resync_page');
+  console.log('resyncing mail since ' + new Date(since).toISOString());
+}
+
+function continueResync(props) {
+  const after = props.getProperty('resync_after');
+  if (!after) return;
+  const known = props.getProperties();
+  let token = known.resync_page || '';
+  // Search lists newest first, so each older message gets a lower sequence and is handled earlier.
+  let seq = Number(known.resync_seq) || Date.now();
+  for (let pages = 0; pages < 5; pages++) {
+    const page = listMessages(`after:${after} ${EXCLUDE_QUERY}`, token, 100);
+    (page && page.messages || []).forEach((m) => enqueue(props, known, m.id, seq--));
+    props.setProperty('resync_seq', String(seq));
+    token = (page && page.nextPageToken) || '';
+    if (!token) {
+      ['resync_after', 'resync_page', 'resync_seq'].forEach((key) => props.deleteProperty(key));
+      console.log('resync finished');
+      return;
+    }
+    props.setProperty('resync_page', token);
+  }
+}
+
+// Queues each message added since the saved historyId, and each thread labelled agent/forward.
+function sync(props, cfg, now) {
+  const start = props.getProperty('history_id');
+  if (!start) {
+    const legacy = Number(props.getProperty('scan_after') || props.getProperty('scanned') || props.getProperty('start'));
+    if (!legacy) throw new Error('Run install() first');
+    startResync(props, legacy - OVERLAP, now);
+    LEGACY_KEYS.forEach((key) => props.deleteProperty(key));
+    continueResync(props);
+    return;
+  }
+  continueResync(props);
+  const release = labelId(props, LABELS.release);
+  const known = props.getProperties();
+  let token = known.history_page || '';
+  let seq = now;
+  for (let pages = 0; pages < 20; pages++) {
+    let page;
+    try {
+      page = gmailApi('/history?startHistoryId=' + encodeURIComponent(start)
+        + '&historyTypes=messageAdded&historyTypes=labelAdded&maxResults=500'
+        + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
+    } catch (e) {
+      // Gmail keeps history for about a week. After that the id is rejected with 404.
+      if (e.code === 404) {
+        startResync(props, (Number(known.synced) || now - DAY) - OVERLAP, now);
+        continueResync(props);
+        return;
+      }
+      if (e.code === 400 && token) {
+        props.deleteProperty('history_page');
+        return;
+      }
+      throw e;
+    }
+    (page.history || []).forEach((record) => {
+      (record.messagesAdded || []).forEach(({ message }) => {
+        if (message && !isSkipped(message.labelIds, cfg)) enqueue(props, known, message.id, seq++);
+      });
+      (record.labelsAdded || []).forEach(({ message, labelIds }) => {
+        const key = 'r_' + (message && message.threadId);
+        if (message && (labelIds || []).includes(release) && !known[key]) {
+          known[key] = '*';
+          props.setProperty(key, '*');
+        }
+      });
+    });
+    token = page.nextPageToken || '';
+    if (!token) {
+      props.setProperty('history_id', String(page.historyId || start));
+      props.setProperty('synced', String(now));
+      props.deleteProperty('history_page');
+      return;
+    }
+    props.setProperty('history_page', token);
+  }
+}
+
+// Releases first, then the queue in arrival order, BATCH items per run in all.
+function drain(props, cfg, now) {
+  const all = props.getProperties();
+  const releases = Object.keys(all).filter((key) => key.startsWith('r_')).map((key) => key.slice(2));
+  const queue = Object.keys(all)
+    .filter((key) => key.startsWith('q_'))
+    .sort((a, b) => Number(all[a]) - Number(all[b]) || (a < b ? -1 : 1))
+    .map((key) => key.slice(2));
+  let worked = 0;
+  let handled = 0;
+  for (const threadId of releases) {
+    if (worked >= BATCH) return;
+    worked += releaseThread(threadId, cfg, props, now);
+  }
+  for (const id of queue) {
+    if (worked >= BATCH) break;
+    if (!props.getProperty('q_' + id)) continue; // a release above already handled it
+    if (handleMessage(id, cfg, props, now) === 'ok') handled++;
+    worked++;
+  }
+  if (handled) console.log('forwarded or blocked ' + handled);
 }
 
 function run() {
@@ -599,52 +902,8 @@ function run() {
   try {
     const props = PropertiesService.getScriptProperties();
     const now = Date.now();
-    const start = Number(props.getProperty('start'));
-    if (!start) throw new Error('Run install() first');
-
-    let scanAfter = props.getProperty('scan_after');
-    let token = props.getProperty('page') || '';
-    if (!scanAfter) {
-      const scanned = Number(props.getProperty('scanned'));
-      // install() records `scanned`. With no cursor, start there so older mail is not replayed.
-      const floor = scanned ? Math.max(start, scanned - 10 * 60 * 1000) : start;
-      scanAfter = String(floor);
-      props.setProperty('scan_after', scanAfter);
-      props.setProperty('scan_began', String(now));
-      token = '';
-    }
-
-    const page = listMessages('after:' + Math.floor(Number(scanAfter) / 1000), token, 100);
-    if (!page) {
-      props.deleteProperty('page');
-      props.deleteProperty('scan_after');
-      props.deleteProperty('scan_began');
-    } else {
-      let retry = false;
-      let worked = 0;
-      let handled = 0;
-      (page.messages || []).some((item) => {
-        if (worked >= 12) return true;
-        const result = handleMessage(item.id, cfg, props, Number(scanAfter), now);
-        if (result === 'ok') handled++;
-        if (result === 'fail') retry = true;
-        if (result !== 'skip') worked++;
-        return retry;
-      });
-      if (handled) console.log('forwarded or blocked ' + handled);
-      // A full batch stops mid-page. The next run skips what is already marked.
-      if (!retry && worked < 12) {
-        if (page.nextPageToken) props.setProperty('page', page.nextPageToken);
-        else {
-          const began = Number(props.getProperty('scan_began')) || now;
-          props.deleteProperty('page');
-          props.deleteProperty('scan_after');
-          props.deleteProperty('scan_began');
-          props.setProperty('scanned', String(began));
-        }
-      }
-    }
-
+    sync(props, cfg, now);
+    drain(props, cfg, now);
     Object.entries(props.getProperties()).forEach(([key, at]) => {
       if (key.startsWith('m_') && now - Number(at) > 3 * DAY) props.deleteProperty(key);
     });
